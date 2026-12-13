@@ -1512,6 +1512,10 @@ always matches the server.
 **Note:** the reconciler doesn't compare a running database's image, so a
 database created earlier keeps `postgres:18.6` until its container is
 recreated.
+**Restores need pgvector too:** a dump of a database that has created the
+extension only restores into a Postgres with pgvector installed. Every app
+database now runs it, so restoring in place (the README's way) works; CI
+checks that a table with a vector column comes back from a backup.
 **Alternatives:** _(owner: add any that were weighed, such as a per-app
 choice of image)._
 

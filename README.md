@@ -101,7 +101,7 @@ cd frontend && npm run lint && npm test && npm run build
 | `CLOUDFLARE_TUNNEL_TOKEN` | unset | compose: the Cloudflare tunnel's token, for `cloudflared` |
 | `COMPOSE_PROFILES` | unset | compose: `tunnel` starts `cloudflared` |
 | `TUNNEL_SUBNET`, `WEBHOOK_UPSTREAM` | `10.203.0.8/29` (set in `compose.yaml`), `platform:8082` | platform: the tunnel network, which Caddy's tailnet server refuses; the webhook listener as Caddy reaches it |
-| `BACKUP_DIR` | required | compose: where app database backups are written (an existing directory, e.g. `/home/sasha/backups`) |
+| `BACKUP_DIR` | required | compose: where app database backups are written (an existing directory, e.g. `/home/<user>/backups`) |
 | `BACKUP_UID`, `BACKUP_GID` | `1000`, `1000` | compose: who backups are written as, so the files are yours (`id -u`, `id -g`) |
 | `BACKUP_VOLUME`, `BACKUP_USER`, `BACKUP_MOUNT` | `platform-backups`, from `BACKUP_UID:BACKUP_GID`, `/backups` | platform: set in `compose.yaml`. Without `BACKUP_VOLUME`, backups are off. |
 | `APPS_NETWORK`, `CADDY_ADMIN_URL`, `CADDY_PROXY_URL` | `platform-apps`, `http://10.203.0.2:2019`, `http://10.203.0.2:80` | platform: set in `compose.yaml`; only change them together with it |
