@@ -243,7 +243,7 @@ func newTestAPI() (http.Handler, *fakeStore, *fakeDeployer) {
 	st := &fakeStore{env: map[string]string{}}
 	st.apps = []store.App{{ID: 1, Name: "hello", RepoURL: "https://github.com/o/hello", Hostname: "hello.apps.test", Port: 8080}}
 	dep := &fakeDeployer{}
-	return New(st, dep, &fakeEngine{}, nil, nil, "apps.test", ""), st, dep
+	return New(st, dep, &fakeEngine{}, nil, nil, nil, "apps.test", ""), st, dep
 }
 
 // do sends a request; a non-empty body is sent as JSON.
@@ -422,7 +422,7 @@ func TestInternalErrorsAreGeneric(t *testing.T) {
 
 func TestListAppsEmptyIsArray(t *testing.T) {
 	st := &fakeStore{env: map[string]string{}}
-	rec := do(t, New(st, &fakeDeployer{}, &fakeEngine{}, nil, nil, "apps.test", ""), "GET", "/api/platform/apps", "")
+	rec := do(t, New(st, &fakeDeployer{}, &fakeEngine{}, nil, nil, nil, "apps.test", ""), "GET", "/api/platform/apps", "")
 	if strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Errorf("body = %s, want []", rec.Body)
 	}
@@ -501,7 +501,7 @@ func TestPublicName(t *testing.T) {
 	st := &fakeStore{env: map[string]string{}}
 	st.apps = []store.App{{ID: 1, Name: "hello", Hostname: "hello.apps.test"}, {ID: 2, Name: "other", Hostname: "other.apps.test"}}
 	dep := &fakeDeployer{}
-	h := New(st, dep, &fakeEngine{}, nil, nil, "apps.test", "example.com")
+	h := New(st, dep, &fakeEngine{}, nil, nil, nil, "apps.test", "example.com")
 
 	got := decode[appDetailResponse](t, do(t, h, "GET", "/api/platform/apps/1", ""))
 	if got.PublicName != nil || got.PublicHostname != nil {
@@ -549,7 +549,7 @@ func TestPublicName(t *testing.T) {
 	}
 
 	// No public domain: an app can't be made public, but clearing works.
-	off := New(st, dep, &fakeEngine{}, nil, nil, "apps.test", "")
+	off := New(st, dep, &fakeEngine{}, nil, nil, nil, "apps.test", "")
 	if rec := do(t, off, "PATCH", "/api/platform/apps/1", `{"publicName":"hi"}`); rec.Code != http.StatusConflict ||
 		!strings.Contains(rec.Body.String(), "PUBLIC_DOMAIN") {
 		t.Errorf("no domain: %d %s, want 409 pointing at PUBLIC_DOMAIN", rec.Code, rec.Body)
@@ -666,7 +666,7 @@ func TestDatabase(t *testing.T) {
 	st := &fakeStore{env: map[string]string{}}
 	st.apps = []store.App{{ID: 1, Name: "hello", Hostname: "hello.apps.test", Port: 8080}}
 	eng := &fakeEngine{}
-	h := New(st, &fakeDeployer{}, eng, nil, nil, "apps.test", "")
+	h := New(st, &fakeDeployer{}, eng, nil, nil, nil, "apps.test", "")
 
 	if rec := do(t, h, "GET", "/api/platform/apps/1", ""); !strings.Contains(rec.Body.String(), `"database":null`) {
 		t.Errorf("no database yet: body %s, want database null", rec.Body)
@@ -735,7 +735,7 @@ func TestBackups(t *testing.T) {
 	st := &fakeStore{env: map[string]string{}}
 	st.apps = []store.App{{ID: 1, Name: "hello"}}
 	bk := &fakeBackups{}
-	h := New(st, &fakeDeployer{}, &fakeEngine{}, bk, nil, "apps.test", "")
+	h := New(st, &fakeDeployer{}, &fakeEngine{}, bk, nil, nil, "apps.test", "")
 
 	if rec := do(t, h, "GET", "/api/platform/apps/1", ""); !strings.Contains(rec.Body.String(), `"backups":[]`) {
 		t.Errorf("no backups yet: %s, want backups []", rec.Body)
@@ -770,7 +770,7 @@ func TestBackups(t *testing.T) {
 	}
 
 	// Backups not set up on this platform: a clear 409.
-	off := New(st, &fakeDeployer{}, &fakeEngine{}, nil, nil, "apps.test", "")
+	off := New(st, &fakeDeployer{}, &fakeEngine{}, nil, nil, nil, "apps.test", "")
 	if rec := do(t, off, "POST", "/api/platform/apps/1/backups", ""); rec.Code != http.StatusConflict ||
 		!strings.Contains(rec.Body.String(), "BACKUP_DIR") {
 		t.Errorf("backups off: %d %s, want 409 pointing at BACKUP_DIR", rec.Code, rec.Body)
@@ -800,7 +800,7 @@ func (fakeRequests) Total(app string, _ time.Duration) (float64, bool) {
 func TestRequestMetrics(t *testing.T) {
 	st := &fakeStore{env: map[string]string{}}
 	st.apps = []store.App{{ID: 1, Name: "hello", Hostname: "hello.apps.test"}, {ID: 2, Name: "new", Hostname: "new.apps.test"}}
-	h := New(st, &fakeDeployer{}, &fakeEngine{}, nil, fakeRequests{}, "apps.test", "")
+	h := New(st, &fakeDeployer{}, &fakeEngine{}, nil, fakeRequests{}, nil, "apps.test", "")
 
 	rec := do(t, h, "GET", "/api/platform/apps/1/metrics", "")
 	if rec.Code != http.StatusOK {

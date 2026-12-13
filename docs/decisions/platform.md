@@ -1495,3 +1495,85 @@ minute because its commit is still the branch's head. Only the latest
 deployment is compared, not every commit ever deployed, so pushing an
 older commit again (a revert by force-push) still deploys it.
 
+## App databases on pgvector (2026-11-10)
+
+### The pgvector image instead of plain Postgres
+
+**What:** app databases, and the backup container, run
+`pgvector/pgvector:0.8.7-pg18-trixie` (Postgres 18.6 with the pgvector
+0.8.7 extension) instead of `postgres:18.6`. The platform's own Postgres
+is unchanged. An app turns the extension on itself
+(`CREATE EXTENSION vector`).
+**Why:** _(owner: add the reason, for example an app that needs vector
+search)._ The image is built on the same Postgres 18.6 and Debian trixie
+base, so the data directory and `pg_dump`'s version are the same and an
+existing volume works unchanged. Backups use the same image so `pg_dump`
+always matches the server.
+**Note:** the reconciler doesn't compare a running database's image, so a
+database created earlier keeps `postgres:18.6` until its container is
+recreated.
+**Alternatives:** _(owner: add any that were weighed, such as a per-app
+choice of image)._
+
+
+## Controlling containers the platform didn't create (2026-12-12)
+
+### Opt-in by label, through the platform
+
+**What:** a container the platform didn't create can be started, stopped
+and restarted from the dashboard's Containers page if, and only if, it has
+the label `ops.control=true` (set by the owner in its own compose file).
+The platform does it (`internal/control`), through `docker-proxy-rw`; the
+dashboard stays read-only. A platform app's container is refused even if
+labelled.
+**Why:** the owner wants to stop and restart game servers without SSH.
+Until now the platform never touched an unmanaged container, a rule that
+kept a bug in it from harming the game servers; this keeps that true for
+every container the owner hasn't opted in. Opt-in rather than every
+container, because "every container" includes the dashboard, both proxies,
+the platform, Postgres, Caddy and cloudflared: stopping the platform or its
+proxy from a button would take away the buttons, leaving SSH as the only
+way back. A platform app's container is refused because the reconciler
+would restart it within 10s; apps have their own Stop and Start, which
+also handle routes. The label is checked on what Docker reports at the
+time (an inspect just before acting), never on the browser's word, and the
+action goes to Docker by the container's ID, not the name it was asked by.
+**No new Docker permissions:** start, stop and restart are in the
+`CONTAINERS` group `docker-proxy-rw` already allows with `POST=1`. The
+dashboard's proxy stays `POST=0`.
+**Alternatives:** the dashboard doing it (it would need write access to
+Docker: a second write proxy, or `POST=1` on its own, ending its
+read-only design); every container, with a deny-list of the platform's own
+(a new container is controllable by default, and the deny-list has to keep
+up with compose); a list of names in an env var (a second place to keep
+in step with each container's own definition).
+
+### Actions run in the background, one at a time per container
+
+**What:** the API answers 202 once the checks pass; the action then runs in
+a goroutine with its own deadline, not the request's or the platform's
+shutdown, and its outcome is recorded as an event (`container_started`,
+`container_stopped`, `container_restarted`, or `container_action_failed`,
+with Docker's error only in the log), about no app. A second action on a
+container while one runs is refused (409). Kept in memory: a platform
+restart mid-action loses the event, not the action, which Docker finishes.
+**Why:** a graceful stop takes up to a minute or more, longer than the
+dashboard's proxy waits for a response (30s), and longer than a person
+should watch a spinner. In memory rather than a job in the queue, because
+there's nothing to retry or resume: if the platform dies mid-stop, Docker
+still stops the container, and the owner sees its state on the next poll.
+**Alternatives:** a durable job per action (retries make no sense for
+"stop", and a stale stop retried after a restart could stop a server the
+owner has since started again); answering only when Docker is done (times
+out through the dashboard).
+
+### At least a minute to shut down
+
+**What:** stop and restart give the container `max(60s, its own stop
+timeout)` after SIGTERM before Docker kills it.
+**Why:** Docker's default is 10s, which can cut a Minecraft server off
+while it saves its world. A container's own `stop_grace_period` is the
+owner saying how long it needs, so a longer one is respected; a shorter one
+isn't, since a stop that ends early costs nothing.
+**Alternatives:** Docker's default (too short for game servers); a timeout
+in the request (the dashboard would have to know each server's needs).

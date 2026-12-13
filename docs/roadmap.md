@@ -5,7 +5,7 @@ platform in [platform-plan.md](platform-plan.md) (P0 onwards, numbered after
 the plan's phases). Each numbered step is one small, reviewed commit. Design
 reasoning lives in [decisions/](decisions/).
 
-_Last updated: 2026-11-04_
+_Last updated: 2026-12-12_
 
 | Milestone | Status |
 |---|---|
@@ -21,6 +21,11 @@ _Last updated: 2026-11-04_
 | P3: Zero-downtime deploys and rollbacks | ✅ Done, deployed 2026-11-04 (PR #9) |
 | P4: Reconciliation and crash recovery | ✅ Done, deployed 2026-11-04 (PR #11) |
 | P5: Databases for apps, observability, public hostnames | ✅ Done, deployed 2026-11-05 |
+| UI: Frontend redesign | ✅ Done, merged 2026-11-04 (PR #15) |
+| L: Stopping and deleting apps | ✅ Done, merged 2026-11-08 (PR #18, from the `app-lifecycle` branch) |
+| B: Branch polling | ✅ Done, merged 2026-11-08 (PR #17) |
+| DB: pgvector for app databases | ✅ Done, merged 2026-11-10 (PRs #19, #20) |
+| C: Controls for other containers | 🔍 Written 2026-12-12, awaiting review and CI |
 
 **Where we left off (2026-11-05):** P0 to P5 are done and deployed.
 Pushing to `main` deploys `examples/hello` with no clicks, the build log
@@ -36,8 +41,15 @@ memory and request metrics, and be made public on `sashasagebd.com` through
 Cloudflare Tunnel with one setting; `hello` is live at
 `https://hello.sashasagebd.com`. The webhook comes in at
 `hooks.sashasagebd.com`; Tailscale Funnel is off.
-**Next:** stopping and deleting apps (L below), written and awaiting
-review and CI. The frontend redesign (UI below) is merged (PR #15). The pokewordle
+Since then (merged to `main` by 2026-11-10): the frontend redesign (UI),
+stopping and deleting apps (L), deploys by polling each app's branch when
+a repo has no webhook (B), and app databases on the pgvector image (DB).
+**Next:** controls for containers the platform doesn't manage, such as
+game servers (C below), written and awaiting review and CI. After that, not
+yet chosen. Candidates: the portfolio deliverables in
+[platform-plan.md](platform-plan.md) (a chaos demo, measured numbers, the
+README rewrite, a `v1.0.0` tag), restoring backups from the dashboard, and
+Discord alerts (M4). The pokewordle
 backend is a separate project; once it exists, deploying it is registering
 it, adding a database and the public name `api`. Phase 6 (preview
 environments, a stretch goal) is paused at the owner's call (2026-11-05).
@@ -643,7 +655,7 @@ What changed:
 - No backend change; no new dependencies. Tests were moved to the new
   layout, plus tests for the URL's tab, keyboard tabs and the theme switch.
 
-## L: Stopping and deleting apps 🔍
+## L: Stopping and deleting apps ✅
 
 Asked for 2026-11-05: apps had no way to be taken offline or removed. The
 owner chose to leave a deleted app's database volume for removal by hand
@@ -666,7 +678,7 @@ rather than give the platform Docker's `VOLUMES` permission.
   Details in [decisions/platform.md](decisions/platform.md) ("Stopping and
   deleting apps").
 
-## B: Branch polling 🔍
+## B: Branch polling ✅
 
 Asked for 2026-11-08: pushes to pokewordle's repo didn't deploy (no
 webhook on that repo; each repo needs one by hand). The owner chose
@@ -685,6 +697,56 @@ automation; polling over a GitHub App (much less to set up), every 60s.
   checks a new app deploys main's head, once.
 - Details in [decisions/platform.md](decisions/platform.md) ("Branch
   polling"). On the server: `GITHUB_TOKEN` must be set in `.env`.
+
+## DB: pgvector for app databases ✅
+
+Merged 2026-11-10 (PRs #19, #20). App databases (and the backup
+container, which uses the same image so `pg_dump` matches the server) run
+`pgvector/pgvector:0.8.7-pg18-trixie`: Postgres 18.6 with the pgvector
+0.8.7 extension, on the same Debian trixie base as `postgres:18.6`, so the
+data directory layout is the same. Apps still have to run
+`CREATE EXTENSION vector` themselves. The platform's own Postgres stays on
+`postgres:18.6`.
+
+- **Existing databases keep their old image.** The reconciler only creates
+  a database container when it's missing; it doesn't compare images. A
+  database created before this change runs `postgres:18.6` until its
+  container is recreated (for example `docker rm -f ops-db-<app>`: the
+  reconciler brings it back on the new image within a pass, with its data
+  kept on the volume).
+- PR #20 fixed CI: the compose step's script went over GitHub's
+  21,000-character limit for a script containing `${{ }}` expressions, so
+  its one expression became the `$GITHUB_REPOSITORY` env var.
+
+## C: Controls for other containers 🔍
+
+Asked for 2026-12-12: stop and restart game servers from the dashboard. The
+owner chose opt-in by label over controls on every container (which could
+stop the dashboard's own services, leaving SSH as the only way back).
+
+- A container labelled `ops.control=true` (in its own compose file) gets
+  Start, Stop and Restart on the Containers page, with a confirm before
+  Stop and Restart and "Stopping…" until a poll shows it done. Nothing
+  else gets buttons; a platform app's container is refused even if
+  labelled.
+- The platform acts (`internal/control`), not the dashboard, which stays
+  read-only: `POST /api/platform/containers/{name}/{start|stop|restart}`,
+  202, then in the background; 409 with the reason if it isn't labelled,
+  is a platform app's, is already as asked or is busy; 404 if missing. No
+  new Docker permissions (`CONTAINERS` with `POST=1` already covers them).
+- Stops get at least a minute after SIGTERM (or the container's own
+  `stop_grace_period`, if longer), so a world can be saved.
+- Each action is an event (migration 0014: `container_started`,
+  `container_stopped`, `container_restarted`, `container_action_failed`),
+  about no app. The dashboard's `/api/containers` has `controllable`.
+- Engine: `Inspect`, `Stop`, `Restart`. Tests: engine (fake daemon), the
+  controller (label, state and busy checks, timeouts, events), the API, the
+  dashboard's flag, the UI. CI starts a labelled container and stops,
+  starts and restarts it through the dashboard, and checks Caddy and a
+  platform app's container are refused.
+- Details in [decisions/platform.md](decisions/platform.md) ("Controlling
+  containers the platform didn't create"). On the server: add the label to
+  `mc` (README, "Starting and stopping game servers").
 
 ## Open questions
 

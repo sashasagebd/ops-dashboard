@@ -313,6 +313,41 @@ platform created, never the game servers or anything else on the host.
 Docker itself doesn't restart platform apps: the platform does, so it can
 record each crash.
 
+### Starting and stopping game servers (and other containers)
+
+The Containers page lists every container on the server. Containers the
+platform didn't create (a game server, the Discord bot) get **Start**,
+**Stop** and **Restart** buttons there only if they carry the label
+`ops.control=true`. Nothing else can be controlled from the dashboard, so
+it can't be used to stop the dashboard itself, the platform, Postgres or
+Caddy. Platform apps use their own Stop and Start instead, even if labelled.
+
+Add the label where the container is defined, then recreate it (a label
+can't be added to a running container). In its `compose.yaml`:
+
+```yaml
+services:
+  mc:
+    labels:
+      ops.control: "true"
+    # Optional: more than the platform's minimum minute to shut down.
+    stop_grace_period: 2m
+```
+
+then `docker compose up -d` in that folder. For a container started with
+`docker run`, add `--label ops.control=true` and run it again.
+
+A stop gives the container at least a minute (or its own
+`stop_grace_period`, if longer) to shut down cleanly after SIGTERM, enough
+for a Minecraft server to save its world, before Docker kills it. The
+action runs in the background: the page says "Stopping…" until the
+container has stopped, and each action (or its failure) appears in the
+events list. A container stopped from the dashboard stays stopped until
+it's started again, also across reboots if its restart policy is
+`unless-stopped`; with `restart: always`, Docker starts it again when it
+restarts. Anyone on the
+tailnet who can open the dashboard can use these buttons.
+
 ### Updating
 
 ```sh

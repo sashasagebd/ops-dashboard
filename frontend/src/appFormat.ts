@@ -24,6 +24,10 @@ export const EVENT_BADGE: Record<EventKind, string> = {
   routes_reapplied: 'neutral',
   fix_failed: 'down',
   database_created: 'up',
+  container_started: 'neutral',
+  container_stopped: 'neutral',
+  container_restarted: 'neutral',
+  container_action_failed: 'down',
 }
 
 export const EVENT_LABEL: Record<EventKind, string> = {
@@ -34,6 +38,10 @@ export const EVENT_LABEL: Record<EventKind, string> = {
   routes_reapplied: 'routes fixed',
   fix_failed: 'fix failed',
   database_created: 'database created',
+  container_started: 'started',
+  container_stopped: 'stopped',
+  container_restarted: 'restarted',
+  container_action_failed: 'action failed',
 }
 
 export const BACKUP_BADGE: Record<Backup['status'], string> = {

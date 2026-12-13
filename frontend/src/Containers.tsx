@@ -1,8 +1,10 @@
 import { useCallback, useState } from 'react'
 import {
+  controlContainer,
   fetchContainers,
   fetchHistory,
   type Container,
+  type ContainerAction,
   type ContainerHistory,
   type ContainersResponse,
   type HistoryResponse,
@@ -12,7 +14,8 @@ import { formatBytes, formatCPU, formatDuration, uptimeText } from './format'
 import { HostSummary } from './HostSummary'
 import { seriesMax } from './series'
 import { Sparkline } from './Sparkline'
-import { Card, PageHeader } from './ui'
+import { ActionError, Card, PageHeader } from './ui'
+import { useAction } from './useAction'
 import { usePolling, type PollState } from './usePolling'
 
 // Matches the backend's default POLL_INTERVAL; refreshing faster would only
@@ -36,6 +39,17 @@ const WINDOW_LABEL: Record<HistoryWindow, string> = { '1h': 'last hour', '24h': 
 // so "unhealthy" is red even though the container is up.
 const HEALTH_BADGE = { healthy: 'up', starting: 'warn', unhealthy: 'down' } as const
 
+// How long a container's buttons say "Stopping…" (and so on) at most, if the
+// next polls don't show it done: the platform gives a stop a minute or more,
+// and a failure shows up as an event instead.
+const PENDING_FOR_MS = 3 * 60_000
+
+const PENDING_TEXT: Record<ContainerAction, string> = {
+  start: 'Starting…',
+  stop: 'Stopping…',
+  restart: 'Restarting…',
+}
+
 // ContainersPage is the monitoring view: the server and every container.
 export function ContainersPage() {
   const state = usePolling(fetchContainers, REFRESH_MS)
@@ -54,7 +68,7 @@ export function ContainersPage() {
     <>
       <PageHeader
         title="Containers"
-        subtitle="Every container on the server, including stopped ones."
+        subtitle="Every container on the server, including stopped ones. Those labelled ops.control=true can be started, stopped and restarted here."
         actions={<WindowToggle value={period} onChange={setPeriod} />}
       />
       <Dashboard state={state} history={history} windowLabel={WINDOW_LABEL[period]} />
@@ -121,6 +135,9 @@ function Dashboard({ state, history, windowLabel }: DashboardProps) {
                       <th scope="col" className="num">
                         Memory
                       </th>
+                      <th scope="col">
+                        <span className="visually-hidden">Actions</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -149,6 +166,7 @@ function Dashboard({ state, history, windowLabel }: DashboardProps) {
                           <td className="num">
                             <MemoryCell container={c} trend={trend} windowLabel={windowLabel} />
                           </td>
+                          <td>{c.controllable && <ContainerControls container={c} checkedAt={checkedAt} />}</td>
                         </tr>
                       )
                     })}
@@ -200,6 +218,86 @@ function MemoryCell({ container: c, trend, windowLabel }: CellProps) {
       )}
       <span>{formatBytes(c.memoryBytes)}</span>
     </span>
+  )
+}
+
+// Pending is an action the platform accepted, with what the container
+// looked like then: it's done once the polled container differs (stopped,
+// running, or started again for a restart).
+type Pending = { action: ContainerAction; state: string; startedAt: string | null; at: number }
+
+// ContainerControls are Start, Stop and Restart for a container labelled
+// ops.control (a game server). The platform does the action in the
+// background; until a poll shows it done, the buttons say so instead.
+function ContainerControls({ container: c, checkedAt }: { container: Container; checkedAt: number }) {
+  const [action, run] = useAction()
+  const [pending, setPending] = useState<Pending | null>(null)
+  const waiting =
+    pending !== null &&
+    pending.state === c.state &&
+    pending.startedAt === c.startedAt &&
+    checkedAt - pending.at < PENDING_FOR_MS
+  const running = c.state === 'running'
+
+  const onAction = (a: ContainerAction) => {
+    if (a !== 'start') {
+      const question =
+        `${a === 'stop' ? 'Stop' : 'Restart'} ${c.name}? Anyone using it is disconnected; ` +
+        `it gets at least a minute to shut down cleanly first.`
+      if (!window.confirm(question)) return
+    }
+    void run(async () => {
+      await controlContainer(c.name, a)
+      setPending({ action: a, state: c.state, startedAt: c.startedAt, at: Date.now() })
+    })
+  }
+
+  if (waiting) {
+    return (
+      <span className="muted" role="status">
+        {PENDING_TEXT[pending.action]}
+      </span>
+    )
+  }
+  const busy = action.status === 'busy'
+  return (
+    <>
+      <div className="row-actions">
+        {running ? (
+          <>
+            <button
+              type="button"
+              className="small"
+              onClick={() => onAction('restart')}
+              disabled={busy}
+              aria-label={`Restart ${c.name}`}
+            >
+              Restart
+            </button>
+            <button
+              type="button"
+              className="small"
+              onClick={() => onAction('stop')}
+              disabled={busy}
+              aria-label={`Stop ${c.name}`}
+            >
+              Stop
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="small"
+            onClick={() => onAction('start')}
+            disabled={busy}
+            aria-label={`Start ${c.name}`}
+          >
+            Start
+          </button>
+        )}
+      </div>
+      <ActionError state={action} />
+    </>
   )
 }
 

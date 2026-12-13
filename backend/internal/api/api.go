@@ -1,6 +1,7 @@
 // Package api is the platform's HTTP API: registering apps, setting their env
-// vars, deploying them, the reconciler's events, and streaming deploy and app
-// logs (logs.go). The
+// vars, deploying them, the reconciler's events, streaming deploy and app
+// logs (logs.go), and starting and stopping labelled containers the platform
+// didn't create (containers.go). The
 // browser reaches it through the dashboard,
 // which forwards /api/platform/* here, so the paths keep that prefix.
 //
@@ -95,8 +96,9 @@ var errPublicOff = errors.New("public hostnames aren't set up on this server (se
 // New returns the platform API's handler. Apps get the hostname
 // <name>.<appsDomain>, and public ones <public name>.<publicDomain> ("": no
 // app can be public).
-func New(st Store, dep Deployer, eng Engine, bk Backups, req Requests, appsDomain, publicDomain string) http.Handler {
-	a := &api{store: st, deployer: dep, engine: eng, backups: bk, requests: req,
+// ctl acts on labelled containers (nil: none can be).
+func New(st Store, dep Deployer, eng Engine, bk Backups, req Requests, ctl Containers, appsDomain, publicDomain string) http.Handler {
+	a := &api{store: st, deployer: dep, engine: eng, backups: bk, requests: req, containers: ctl,
 		appsDomain: appsDomain, publicDomain: publicDomain}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/platform/apps", a.listApps)
@@ -118,6 +120,7 @@ func New(st Store, dep Deployer, eng Engine, bk Backups, req Requests, appsDomai
 	mux.HandleFunc("POST /api/platform/apps/{id}/database", a.createDatabase)
 	mux.HandleFunc("POST /api/platform/apps/{id}/backups", a.createBackup)
 	mux.HandleFunc("GET /api/platform/apps/{id}/metrics", a.appMetrics)
+	mux.HandleFunc("POST /api/platform/containers/{name}/{action}", a.containerAction)
 	return mux
 }
 
@@ -125,8 +128,9 @@ type api struct {
 	store      Store
 	deployer   Deployer
 	engine     Engine
-	backups    Backups  // nil if backups aren't set up
-	requests   Requests // nil: no request numbers
+	backups    Backups    // nil if backups aren't set up
+	requests   Requests   // nil: no request numbers
+	containers Containers // nil: no container can be acted on
 	appsDomain string
 
 	publicDomain string // "" if nothing can be public

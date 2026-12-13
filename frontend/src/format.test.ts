@@ -38,6 +38,7 @@ describe('uptimeText', () => {
     cpuPercent: null,
     memoryBytes: null,
     memoryLimitBytes: null,
+    controllable: false,
   }
 
   it('counts a running container from when it started', () => {

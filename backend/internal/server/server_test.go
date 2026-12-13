@@ -71,6 +71,24 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
+func TestControllable(t *testing.T) {
+	tests := []struct {
+		labels map[string]string
+		want   bool
+	}{
+		{nil, false},
+		{map[string]string{"ops.control": "true"}, true},
+		{map[string]string{"ops.control": "yes"}, false},
+		// A platform app's container: its app has Stop and Start of its own.
+		{map[string]string{"ops.control": "true", "ops.platform.managed": "true"}, false},
+	}
+	for _, tt := range tests {
+		if got := controllable(tt.labels); got != tt.want {
+			t.Errorf("controllable(%v) = %v, want %v", tt.labels, got, tt.want)
+		}
+	}
+}
+
 func TestListContainers(t *testing.T) {
 	updated := time.Date(2026, 10, 1, 12, 0, 5, 0, time.UTC)
 
@@ -100,6 +118,7 @@ func TestListContainers(t *testing.T) {
 							ID: "b2", Name: "mc", Image: "itzg/minecraft-server", State: "running", Status: "Up 3 hours",
 							Health:    "healthy",
 							StartedAt: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC),
+							Labels:    map[string]string{"ops.control": "true"},
 						},
 						HasStats: true, MemoryUsed: 2147483648, MemoryLimit: 16596942848,
 						HasCPU: true, CPUPercent: 12.5,
@@ -110,10 +129,10 @@ func TestListContainers(t *testing.T) {
 			wantBody: `{"updatedAt":"2026-10-01T12:00:05Z","stale":false,"host":null,"containers":[` +
 				`{"id":"a1","name":"discordbot","image":"discordbot","state":"exited","health":null,"status":"Exited (1) 20 minutes ago",` +
 				`"startedAt":"2026-09-29T04:30:00Z","finishedAt":"2026-10-01T11:40:00Z",` +
-				`"cpuPercent":null,"memoryBytes":null,"memoryLimitBytes":null},` +
+				`"cpuPercent":null,"memoryBytes":null,"memoryLimitBytes":null,"controllable":false},` +
 				`{"id":"b2","name":"mc","image":"itzg/minecraft-server","state":"running","health":"healthy","status":"Up 3 hours",` +
 				`"startedAt":"2026-10-01T09:00:00Z","finishedAt":null,` +
-				`"cpuPercent":12.5,"memoryBytes":2147483648,"memoryLimitBytes":16596942848}]}`,
+				`"cpuPercent":12.5,"memoryBytes":2147483648,"memoryLimitBytes":16596942848,"controllable":true}]}`,
 		},
 		{
 			name: "memory without CPU on the first poll",
@@ -127,7 +146,7 @@ func TestListContainers(t *testing.T) {
 			wantStatus: http.StatusOK,
 			wantBody: `{"updatedAt":"2026-10-01T12:00:05Z","stale":false,"host":null,"containers":[` +
 				`{"id":"b2","name":"mc","image":"","state":"running","health":null,"status":"",` +
-				`"startedAt":null,"finishedAt":null,"cpuPercent":null,"memoryBytes":100,"memoryLimitBytes":1000}]}`,
+				`"startedAt":null,"finishedAt":null,"cpuPercent":null,"memoryBytes":100,"memoryLimitBytes":1000,"controllable":false}]}`,
 		},
 		{
 			name: "host stats, with memory used = total - available",
