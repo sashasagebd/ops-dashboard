@@ -302,4 +302,4 @@ volumes:
     driver_opts:
       type: none
       o: bind
-      device: ${BACKUP_DIR:?set BACKUP_DIR in .env (e.g. /home/sasha/backups) and create the directory}
+      device: ${BACKUP_DIR:?set BACKUP_DIR in .env (e.g. /home/<user>/backups) and create the directory}

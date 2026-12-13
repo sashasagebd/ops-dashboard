@@ -288,7 +288,8 @@ ul {
 
 .content {
   min-width: 0;
-  max-width: 1200px;
+  /* No max-width: the tables and cards use the whole screen. Forms and
+     dialogs keep their own limits, since long text fields are hard to use. */
   width: 100%;
   padding: 28px 36px 56px;
   display: flex;
@@ -824,7 +825,14 @@ tr.selected td:first-child {
 .row-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 6px;
+}
+
+/* A hidden container, shown because "Show hidden" is on. Its buttons stay
+   at full strength so Unhide is easy to find. */
+tr.row-hidden td:not(:last-child) {
+  opacity: 0.55;
 }
 
 .list li {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import {
   controlContainer,
   fetchContainers,
@@ -11,6 +11,7 @@ import {
   type HistoryWindow,
 } from './api'
 import { formatBytes, formatCPU, formatDuration, uptimeText } from './format'
+import { useHiddenContainers } from './hiddenContainers'
 import { HostSummary } from './HostSummary'
 import { seriesMax } from './series'
 import { Sparkline } from './Sparkline'
@@ -96,6 +97,9 @@ type DashboardProps = {
 }
 
 function Dashboard({ state, history, windowLabel }: DashboardProps) {
+  const { hidden, hide, unhide } = useHiddenContainers()
+  const [showHidden, setShowHidden] = useState(false)
+
   switch (state.status) {
     case 'loading':
       return <p className="muted">Loading…</p>
@@ -115,70 +119,157 @@ function Dashboard({ state, history, windowLabel }: DashboardProps) {
           {/* Above both sections: it applies to all the data on the page. */}
           <StaleBanner state={state} />
           <HostSummary host={data.host} history={history?.host ?? null} windowLabel={windowLabel} />
-          <Card title="Containers">
-            {data.containers.length === 0 ? (
-              <p className="muted">No containers.</p>
-            ) : (
-              // The wrapper scrolls sideways on narrow screens instead of the
-              // whole page.
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Name</th>
-                      <th scope="col">Image</th>
-                      <th scope="col">State</th>
-                      <th scope="col">Uptime</th>
-                      <th scope="col" className="num">
-                        CPU
-                      </th>
-                      <th scope="col" className="num">
-                        Memory
-                      </th>
-                      <th scope="col">
-                        <span className="visually-hidden">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.containers.map((c) => {
-                      // By name, like the history itself, so a container
-                      // recreated by a deploy keeps its line.
-                      const trend = history?.containers[c.name]
-                      return (
-                        <tr key={c.id}>
-                          <td className="strong">{c.name}</td>
-                          <td className="mono muted">{c.image}</td>
-                          <td>
-                            <span className="badges">
-                              <span className={`badge badge-${c.state === 'running' ? 'up' : 'down'}`}>{c.state}</span>
-                              {c.health !== null && (
-                                <span className={`badge badge-${HEALTH_BADGE[c.health]}`}>{c.health}</span>
-                              )}
-                            </span>
-                          </td>
-                          {/* Docker's own status text stays available on hover: it
-                              includes health ("(healthy)") and exit codes. */}
-                          <td title={c.status}>{uptimeText(c, checkedAt)}</td>
-                          <td className="num" title="Share of the whole host's CPU">
-                            <CPUCell container={c} trend={trend} windowLabel={windowLabel} />
-                          </td>
-                          <td className="num">
-                            <MemoryCell container={c} trend={trend} windowLabel={windowLabel} />
-                          </td>
-                          <td>{c.controllable && <ContainerControls container={c} checkedAt={checkedAt} />}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
+          <ContainersCard
+            containers={data.containers}
+            hidden={hidden}
+            showHidden={showHidden}
+            onShowHidden={setShowHidden}
+            onHide={hide}
+            onUnhide={unhide}
+            history={history}
+            windowLabel={windowLabel}
+            checkedAt={checkedAt}
+          />
         </div>
       )
     }
   }
+}
+
+type ContainersCardProps = {
+  containers: Container[]
+  hidden: readonly string[] // names, from useHiddenContainers
+  showHidden: boolean
+  onShowHidden: (show: boolean) => void
+  onHide: (name: string) => void
+  onUnhide: (name: string) => void
+  history: HistoryResponse | null
+  windowLabel: string
+  checkedAt: number
+}
+
+// ContainersCard is the table of containers. Hidden ones are left out unless
+// "Show hidden" is on; then they stay in the server's order, dimmed, rather
+// than jumping to the end, so turning it on doesn't move the others.
+function ContainersCard(p: ContainersCardProps) {
+  const isHidden = (c: Container) => p.hidden.includes(c.name)
+  // Only names still on the server count: a hidden container since deleted
+  // stays in the list (it may come back) but isn't counted or shown.
+  const hiddenCount = p.containers.filter(isHidden).length
+  const rows = p.showHidden ? p.containers : p.containers.filter((c) => !isHidden(c))
+
+  // The toggle is there only while something is hidden, or while it's on
+  // (so the last Unhide doesn't make it vanish under the pointer).
+  const toggle =
+    hiddenCount > 0 || p.showHidden ? (
+      <button type="button" className="small" aria-pressed={p.showHidden} onClick={() => p.onShowHidden(!p.showHidden)}>
+        {p.showHidden ? 'Showing hidden' : 'Show hidden'} ({hiddenCount})
+      </button>
+    ) : undefined
+
+  let body: ReactNode
+  if (p.containers.length === 0) body = <p className="muted">No containers.</p>
+  else if (rows.length === 0) body = <p className="muted">All {hiddenCount} containers are hidden.</p>
+  else
+    body = (
+      // The wrapper scrolls sideways on narrow screens instead of the
+      // whole page.
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Image</th>
+              <th scope="col">State</th>
+              <th scope="col">Uptime</th>
+              <th scope="col" className="num">
+                CPU
+              </th>
+              <th scope="col" className="num">
+                Memory
+              </th>
+              <th scope="col">
+                <span className="visually-hidden">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((c) => (
+              <ContainerRow
+                key={c.id}
+                container={c}
+                hidden={isHidden(c)}
+                onHide={p.onHide}
+                onUnhide={p.onUnhide}
+                // By name, like the history itself, so a container
+                // recreated by a deploy keeps its line.
+                trend={p.history?.containers[c.name]}
+                windowLabel={p.windowLabel}
+                checkedAt={p.checkedAt}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+
+  return (
+    <Card title="Containers" action={toggle}>
+      {body}
+    </Card>
+  )
+}
+
+type ContainerRowProps = {
+  container: Container
+  hidden: boolean
+  onHide: (name: string) => void
+  onUnhide: (name: string) => void
+  trend: ContainerHistory | undefined
+  windowLabel: string
+  checkedAt: number
+}
+
+function ContainerRow({ container: c, hidden, onHide, onUnhide, trend, windowLabel, checkedAt }: ContainerRowProps) {
+  const hideButton = hidden ? (
+    <button type="button" className="small" onClick={() => onUnhide(c.name)} aria-label={`Unhide ${c.name}`}>
+      Unhide
+    </button>
+  ) : (
+    <button type="button" className="small" onClick={() => onHide(c.name)} aria-label={`Hide ${c.name}`}>
+      Hide
+    </button>
+  )
+  return (
+    <tr className={hidden ? 'row-hidden' : undefined}>
+      <td className="strong">{c.name}</td>
+      <td className="mono muted">{c.image}</td>
+      <td>
+        <span className="badges">
+          <span className={`badge badge-${c.state === 'running' ? 'up' : 'down'}`}>{c.state}</span>
+          {c.health !== null && <span className={`badge badge-${HEALTH_BADGE[c.health]}`}>{c.health}</span>}
+        </span>
+      </td>
+      {/* Docker's own status text stays available on hover: it
+          includes health ("(healthy)") and exit codes. */}
+      <td title={c.status}>{uptimeText(c, checkedAt)}</td>
+      <td className="num" title="Share of the whole host's CPU">
+        <CPUCell container={c} trend={trend} windowLabel={windowLabel} />
+      </td>
+      <td className="num">
+        <MemoryCell container={c} trend={trend} windowLabel={windowLabel} />
+      </td>
+      <td>
+        {c.controllable ? (
+          <ContainerControls container={c} checkedAt={checkedAt}>
+            {hideButton}
+          </ContainerControls>
+        ) : (
+          <div className="row-actions">{hideButton}</div>
+        )}
+      </td>
+    </tr>
+  )
 }
 
 type CellProps = { container: Container; trend: ContainerHistory | undefined; windowLabel: string }
@@ -229,7 +320,16 @@ type Pending = { action: ContainerAction; state: string; startedAt: string | nul
 // ContainerControls are Start, Stop and Restart for a container labelled
 // ops.control (a game server). The platform does the action in the
 // background; until a poll shows it done, the buttons say so instead.
-function ContainerControls({ container: c, checkedAt }: { container: Container; checkedAt: number }) {
+// children (the Hide button) go at the end of the same row.
+function ContainerControls({
+  container: c,
+  checkedAt,
+  children,
+}: {
+  container: Container
+  checkedAt: number
+  children?: ReactNode
+}) {
   const [action, run] = useAction()
   const [pending, setPending] = useState<Pending | null>(null)
   const waiting =
@@ -254,9 +354,12 @@ function ContainerControls({ container: c, checkedAt }: { container: Container; 
 
   if (waiting) {
     return (
-      <span className="muted" role="status">
-        {PENDING_TEXT[pending.action]}
-      </span>
+      <div className="row-actions">
+        <span className="muted" role="status">
+          {PENDING_TEXT[pending.action]}
+        </span>
+        {children}
+      </div>
     )
   }
   const busy = action.status === 'busy'
@@ -295,6 +398,7 @@ function ContainerControls({ container: c, checkedAt }: { container: Container; 
             Start
           </button>
         )}
+        {children}
       </div>
       <ActionError state={action} />
     </>

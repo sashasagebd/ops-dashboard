@@ -110,6 +110,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   historyReply = [200, history()]
   window.location.hash = '#/containers'
+  // The hidden-containers list lives here; each test starts with none.
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -417,6 +419,106 @@ describe('App', () => {
     })
   })
 
+  describe('hiding containers', () => {
+    const proxy = container({ id: 'p1', name: 'dashboard-docker-proxy-1', image: 'tecnativa/docker-socket-proxy' })
+    const rowNames = () =>
+      screen
+        .getAllByRole('row')
+        .slice(1) // the header
+        .map((r) => within(r).getAllByRole('cell')[0].textContent)
+
+    it('hides a container, remembered in this browser, and shows how many are hidden', async () => {
+      mockFetch([200, snapshot([container(), proxy])])
+
+      render(<App />)
+      await advance(0)
+      expect(screen.queryByRole('button', { name: /Show hidden/ })).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Hide dashboard-docker-proxy-1' }))
+
+      expect(rowNames()).toEqual(['mc'])
+      expect(screen.getByRole('button', { name: 'Show hidden (1)' })).toHaveAttribute('aria-pressed', 'false')
+      expect(JSON.parse(localStorage.getItem('ops-hidden-containers') ?? 'null')).toEqual(['dashboard-docker-proxy-1'])
+      // Still hidden after the next poll.
+      await advance(5000)
+      expect(rowNames()).toEqual(['mc'])
+    })
+
+    it('shows hidden ones dimmed, in place, with Unhide', async () => {
+      localStorage.setItem('ops-hidden-containers', JSON.stringify(['dashboard-docker-proxy-1']))
+      mockFetch([200, snapshot([proxy, container()])])
+
+      render(<App />)
+      await advance(0)
+      expect(rowNames()).toEqual(['mc'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show hidden (1)' }))
+      // The server's order, not hidden ones last.
+      expect(rowNames()).toEqual(['dashboard-docker-proxy-1', 'mc'])
+      expect(screen.getAllByRole('row')[1]).toHaveClass('row-hidden')
+      expect(screen.getAllByRole('row')[2]).not.toHaveClass('row-hidden')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Unhide dashboard-docker-proxy-1' }))
+      expect(screen.getAllByRole('row')[1]).not.toHaveClass('row-hidden')
+      expect(localStorage.getItem('ops-hidden-containers')).toBeNull()
+      // The toggle stays while it's on, so it doesn't vanish under the
+      // pointer; once off, with nothing hidden, it's gone.
+      fireEvent.click(screen.getByRole('button', { name: 'Showing hidden (0)' }))
+      expect(screen.queryByRole('button', { name: /hidden/ })).not.toBeInTheDocument()
+      expect(rowNames()).toEqual(['dashboard-docker-proxy-1', 'mc'])
+    })
+
+    it('says so when every container is hidden', async () => {
+      localStorage.setItem('ops-hidden-containers', JSON.stringify(['mc', 'dashboard-docker-proxy-1']))
+      mockFetch([200, snapshot([container(), proxy])])
+
+      render(<App />)
+      await advance(0)
+
+      expect(screen.getByText('All 2 containers are hidden.')).toBeInTheDocument()
+    })
+
+    it("counts only hidden names that are still on the server, and ignores a stored value it can't read", async () => {
+      localStorage.setItem('ops-hidden-containers', JSON.stringify(['gone-1', 'mc']))
+      mockFetch([200, snapshot([container(), proxy])])
+
+      const { unmount } = render(<App />)
+      await advance(0)
+      expect(screen.getByRole('button', { name: 'Show hidden (1)' })).toBeInTheDocument()
+      unmount()
+
+      localStorage.setItem('ops-hidden-containers', '{not json')
+      render(<App />)
+      await advance(0)
+      expect(rowNames()).toEqual(['mc', 'dashboard-docker-proxy-1'])
+    })
+
+    it('keeps Hide next to the start and stop controls', async () => {
+      mockFetch([200, snapshot([container({ controllable: true })])])
+
+      render(<App />)
+      await advance(0)
+
+      const row = screen.getAllByRole('row')[1]
+      expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Restart', 'Stop', 'Hide'])
+    })
+
+    it("leaves hidden containers out of the Overview's busiest list, not its count", async () => {
+      localStorage.setItem('ops-hidden-containers', JSON.stringify(['dashboard-docker-proxy-1']))
+      // The proxy uses the most memory, so it would top the list.
+      mockFetch([200, snapshot([container(), { ...proxy, memoryBytes: 9 * GiB }])])
+      window.location.hash = '#/'
+
+      render(<App />)
+      await advance(0)
+
+      const busiest = screen.getByRole('region', { name: 'Busiest containers' })
+      expect(within(busiest).getByText('mc')).toBeInTheDocument()
+      expect(within(busiest).queryByText('dashboard-docker-proxy-1')).not.toBeInTheDocument()
+      expect(screen.getByText('2 containers')).toBeInTheDocument()
+    })
+  })
+
   describe('container controls', () => {
     afterEach(() => vi.restoreAllMocks())
 
@@ -440,7 +542,9 @@ describe('App', () => {
       expect(screen.getByRole('button', { name: 'Stop mc' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Restart mc' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Start mc' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /caddy/ })).not.toBeInTheDocument()
+      // caddy gets only Hide, like every row.
+      expect(screen.queryByRole('button', { name: /^(Start|Stop|Restart) caddy$/ })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Hide caddy' })).toBeInTheDocument()
     })
 
     it('stop after confirming, then say so until a poll shows it stopped', async () => {

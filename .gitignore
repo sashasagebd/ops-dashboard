@@ -45,3 +45,6 @@ logs/
 *.swp
 .DS_Store
 Thumbs.db
+
+# ── Local working notes (see CLAUDE.md) ───────────────
+*.local.md

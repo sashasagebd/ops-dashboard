@@ -3,6 +3,7 @@ import { fetchApps, fetchContainers, fetchEvents, fetchHistory } from './api'
 import { AppCard, EventsList } from './appParts'
 import { HISTORY_REFRESH_MS, REFRESH_MS, StaleBanner } from './Containers'
 import { formatBytes, formatCPU } from './format'
+import { useHiddenContainers } from './hiddenContainers'
 import { HostSummary } from './HostSummary'
 import { Card, Loaded, PageHeader } from './ui'
 import { usePolling } from './usePolling'
@@ -22,6 +23,9 @@ export function OverviewPage() {
   )
   const apps = usePolling(fetchApps, APPS_REFRESH_MS)
   const events = usePolling(fetchEvents, APPS_REFRESH_MS)
+  // Hidden on the Containers page: left out of the busiest list too. The
+  // count in the header still includes them (it's what the server runs).
+  const { hidden } = useHiddenContainers()
 
   const counts =
     containers.status === 'ok'
@@ -87,7 +91,7 @@ export function OverviewPage() {
             <Loaded state={containers} what="containers">
               {(data) => {
                 const top = data.containers
-                  .filter((c) => c.state === 'running')
+                  .filter((c) => c.state === 'running' && !hidden.includes(c.name))
                   .sort((a, b) => (b.memoryBytes ?? 0) - (a.memoryBytes ?? 0))
                   .slice(0, TOP_CONTAINERS)
                 return top.length === 0 ? (

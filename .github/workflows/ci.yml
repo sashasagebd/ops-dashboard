@@ -566,10 +566,23 @@ jobs:
             echo "a deploy log shows DATABASE_URL"; exit 1
           fi
 
+          # pgvector: the image has the extension, and the app's own user
+          # (the database's owner) can create it. A table with a vector
+          # column goes into the backup below, so the restore shows that a
+          # dump with the extension in it comes back whole.
+          docker exec ops-db-hello psql -U app -d app -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector' \
+            -c 'CREATE TABLE items (id int PRIMARY KEY, embedding vector(3))' \
+            -c "INSERT INTO items VALUES (1, '[1,2,3]'), (2, '[9,9,9]')" || on_failure
+          nearest() {
+            docker exec ops-db-hello psql -U app -d app -tAc "SELECT id FROM items ORDER BY embedding <-> '[1,2,4]' LIMIT 1"
+          }
+          test "$(nearest)" = 1 || on_failure
+
           # Backups: "Back up now" through the dashboard. The dump lands in
-          # BACKUP_DIR, owned by the runner's user. Then hello's table is
+          # BACKUP_DIR, owned by the runner's user. Then hello's tables are
           # dropped and the dump restored the way the README says: the count
-          # carries on from where the backup was taken.
+          # carries on from where the backup was taken, and the vectors are
+          # back.
           N=$(count_visit) || on_failure
           # (If the daily scheduler happens to be backing hello up right
           # now, that's a 409: wait for it and ask again.)
@@ -593,12 +606,13 @@ jobs:
           test "$(stat -c %u "$BACKUP_DIR/hello/$FILE")" = "$(id -u)" || on_failure
           # Its container is gone (it held the password).
           test "$(docker ps -aq --filter label=ops.platform.role=backup | wc -l)" = 0 || on_failure
-          docker exec ops-db-hello psql -U app -d app -c 'DROP TABLE visits'
+          docker exec ops-db-hello psql -U app -d app -c 'DROP TABLE visits, items'
           if curl -fsS --max-time 2 -H 'Host: hello.apps.test' http://127.0.0.1/visits; then
             echo "hello still counts with its table dropped"; exit 1
           fi
           docker exec -i ops-db-hello pg_restore --clean --if-exists -U app -d app < "$BACKUP_DIR/hello/$FILE" || on_failure
           test "$(count_visit)" = $((N + 1)) || on_failure
+          test "$(nearest)" = 1 || on_failure
 
           # Public hostnames. hello starts tailnet-only: the public server
           # doesn't know it.

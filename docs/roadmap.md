@@ -5,7 +5,7 @@ platform in [platform-plan.md](platform-plan.md) (P0 onwards, numbered after
 the plan's phases). Each numbered step is one small, reviewed commit. Design
 reasoning lives in [decisions/](decisions/).
 
-_Last updated: 2026-12-12_
+_Last updated: 2026-12-13_
 
 | Milestone | Status |
 |---|---|
@@ -25,9 +25,10 @@ _Last updated: 2026-12-12_
 | L: Stopping and deleting apps | ✅ Done, merged 2026-11-08 (PR #18, from the `app-lifecycle` branch) |
 | B: Branch polling | ✅ Done, merged 2026-11-08 (PR #17) |
 | DB: pgvector for app databases | ✅ Done, merged 2026-11-10 (PRs #19, #20) |
-| C: Controls for other containers | 🔍 Written 2026-12-12, awaiting review and CI |
+| C: Controls for other containers | ✅ Done, merged 2026-12-12 (PR #21) |
+| H: Full width, hiding containers | 🔍 Written 2026-12-13, awaiting review and CI |
 
-**Where we left off (2026-11-05):** P0 to P5 are done and deployed.
+**Where things stand:** P0 to P5 are done and deployed.
 Pushing to `main` deploys `examples/hello` with no clicks, the build log
 streams live, and a platform killed mid-build finishes the same deploy after
 it restarts. Deploys have no downtime (the old version drains before it's
@@ -36,32 +37,22 @@ previous versions can be rolled back to from the dashboard, with no build.
 A reconciler keeps what runs in line with the database every 10s: a killed
 or deleted app container, a lost route, or a whole-server reboot all come
 back on their own, each fix shown as an event in the dashboard.
-Apps can have their own Postgres (backed up daily to `~/backups`), show CPU,
-memory and request metrics, and be made public on `sashasagebd.com` through
+Apps can have their own Postgres (backed up daily), show CPU, memory and
+request metrics, and be made public on `sashasagebd.com` through
 Cloudflare Tunnel with one setting; `hello` is live at
-`https://hello.sashasagebd.com`. The webhook comes in at
-`hooks.sashasagebd.com`; Tailscale Funnel is off.
-Since then (merged to `main` by 2026-11-10): the frontend redesign (UI),
-stopping and deleting apps (L), deploys by polling each app's branch when
-a repo has no webhook (B), and app databases on the pgvector image (DB).
-**Next:** controls for containers the platform doesn't manage, such as
-game servers (C below), written and awaiting review and CI. After that, not
-yet chosen. Candidates: the portfolio deliverables in
+`https://hello.sashasagebd.com`.
+Since then: the frontend redesign (UI), stopping and deleting apps (L),
+deploys by polling each app's branch when a repo has no webhook (B), app
+databases on the pgvector image (DB), controls for containers the
+platform doesn't manage, such as game servers (C), and a full-width layout
+with hideable containers (H).
+**Next:** not yet chosen. Candidates: the portfolio deliverables in
 [platform-plan.md](platform-plan.md) (a chaos demo, measured numbers, the
 README rewrite, a `v1.0.0` tag), restoring backups from the dashboard, and
-Discord alerts (M4). The pokewordle
-backend is a separate project; once it exists, deploying it is registering
-it, adding a database and the public name `api`. Phase 6 (preview
-environments, a stretch goal) is paused at the owner's call (2026-11-05).
+Discord alerts (M4). Phase 6 (preview environments, a stretch goal) is
+paused.
 
-Notes for resuming:
-- **Workflow:** the owner wants fewer, larger steps (P1 was regrouped from 9
-  to 6 steps). Within a step, keep going without stopping unless owner
-  action is needed. Only the owner commits.
-- **Undecided:** whether to let Claude commit and push to feature branches
-  (never `main`), with GitHub branch protection on `main` requiring a PR
-  and green CI. Suggested, not decided; leave commits to the owner until
-  they say so.
+Engineering notes:
 - **CI vs the server:** CI's Docker is 28.0.4 and the server's is 29.8.1.
   Anything that depends on Docker's behaviour (start order, networking,
   builds) gets a real check on the server too; the first reboot found a bug
@@ -568,7 +559,7 @@ makes desired state real, which a database fits.
 | Step | What | Status |
 |---|---|---|
 | 5.1 | **Databases for apps.** "Add a database" on an app's page: one per app, created once; its password encrypted like env vars. The reconciler creates and keeps it running: a `postgres:18.6` container (its own memory limit) with its data on a named volume, on an internal Docker network of the app's own that only its database and its containers join (never `platform-apps`, so other apps can't reach it). A recreated container finds its data on the volume. App containers get `DATABASE_URL` from the next deploy. No new Docker permissions (a container create makes its volume; `IMAGES` pulls, `NETWORKS` creates the network); database containers are the one exception to "no mounts", a named volume only, never a host path. Deleting a database isn't in P5, and the platform never removes a volume. `examples/hello` gets a `/visits` counter in its database; CI checks the count survives a redeploy, a `docker rm -f` of the database container and a rollback, and that another app can't reach it. | ✅ `ca49e4a`, CI green. Migration 0010 (`app_databases`, and a `database_created` event kind). Beyond the plan: `provisioned_at` records the database's first creation, so the reconciler tells "not created yet" (event `database_created`) from "its container was deleted" (`recreated`, data kept) without the Docker volumes permission; the dashboard shows "being created" until then, and "Deploy the app to start using it" while the live version predates the database. The platform's `DATABASE_URL` replaces a user env var of that name. Names derived: `ops-db-<app>` for the container, volume, network and hostname. **Not checked in CI: a rollback with the database** (CI's only other image of hello is the parent commit's, without `/visits`); rollbacks start containers through the same code as deploys, which unit tests cover. CI also checks the password appears in neither the API nor a deploy log. Details in [decisions/platform.md](decisions/platform.md) ("How app databases work"). |
-| 5.2 | **Backups.** A daily `pg_dump` per database, as a job in the queue (retried, survives restarts), plus "Back up now". Run in a short-lived `postgres:18.6` container on the app's database network, writing into a volume compose defines as a bind of `BACKUP_DIR` (`~/backups`), so the platform never names a host path; files owned by the owner's user, not root. Keep 7 daily per app. The last backup's time and size on the app page. Restore is a documented manual `pg_restore`; CI backs up, drops hello's table, restores, and checks the count is back. | ✅ `402b27d`, CI green. Migration 0011 (`backups`; jobs get `backup_id` and a check that each kind has exactly its own input). `jobs.Kinds` dispatches jobs by kind. Beyond the plan: compose only creates a volume a service uses, so the platform mounts `platform-backups` read-only and checks each dump's size there (proof it landed); dumps go to a hidden partial file renamed when complete; the backup container is always removed (it holds the password). **Needs on the server before deploying:** `mkdir -p ~/backups` and `BACKUP_DIR=/home/sasha/backups` in `.env` (compose refuses to start without it). Details in [decisions/platform.md](decisions/platform.md) ("How backups work"). |
+| 5.2 | **Backups.** A daily `pg_dump` per database, as a job in the queue (retried, survives restarts), plus "Back up now". Run in a short-lived `postgres:18.6` container on the app's database network, writing into a volume compose defines as a bind of `BACKUP_DIR` (`~/backups`), so the platform never names a host path; files owned by the owner's user, not root. Keep 7 daily per app. The last backup's time and size on the app page. Restore is a documented manual `pg_restore`; CI backs up, drops hello's table, restores, and checks the count is back. | ✅ `402b27d`, CI green. Migration 0011 (`backups`; jobs get `backup_id` and a check that each kind has exactly its own input). `jobs.Kinds` dispatches jobs by kind. Beyond the plan: compose only creates a volume a service uses, so the platform mounts `platform-backups` read-only and checks each dump's size there (proof it landed); dumps go to a hidden partial file renamed when complete; the backup container is always removed (it holds the password). **Needs on the server before deploying:** `mkdir -p ~/backups` and `BACKUP_DIR=/home/<user>/backups` in `.env` (compose refuses to start without it). Details in [decisions/platform.md](decisions/platform.md) ("How backups work"). |
 | 5.3 | **Per-app metrics.** CPU and memory: the dashboard's history also keeps a series per platform app (`app:<name>`, by the container's app label), surviving deploys, shown as sparklines on the app page. Requests: the platform turns on Caddy's per-host metrics, reads them from the admin API every minute, and keeps 24h per app in memory (requests per minute, the 5xx share, p95 latency), on the app page and as last-hour requests on the Apps list. CI sends hello known requests and checks the counts. | ✅ `2e24bf6`, CI green. CPU and memory: the dashboard's Docker client now keeps labels; `/api/history` has `apps` (each summing the app's own containers, not its database or backups). Requests: `internal/metrics` with a small parser for Caddy's Prometheus text (no new dependency), p95 estimated like `histogram_quantile`, a Caddy restart's reset handled, minutes without a reading are gaps. The reconciler keeps per-host metrics on (logged, not an event). API: `GET /apps/{id}/metrics?window=1h|24h`, `requestsLastHour` on apps. UI: a Metrics section (CPU, memory, requests, 5xx, p95) on the app page, requests in the last hour on the Apps list. Details in [decisions/platform.md](decisions/platform.md) ("How per-app metrics work"). |
 | 5.4 | **Public hostnames through Cloudflare Tunnel.** A `cloudflared` service in compose that reaches Caddy over a network of its own (no published port, no port forwarding). Each app gets an optional public hostname (e.g. `api.sashasagebd.com`) alongside its tailnet one; apps without one stay tailnet-only, and the dashboard and the platform's API stay tailnet-only. The GitHub webhook moves to `hooks.sashasagebd.com` and Tailscale Funnel is turned off. The owner does the Cloudflare side (the tunnel and its token) from exact steps. Server checks of the done-when. | ✅ `179dc14`, CI green, deployed 2026-11-05. Migration 0012 (`apps.public_name`). Caddy gets a second server, `public` on :8080, the only one the tunnel reaches (`cloudflared` shares the `tunnel` network with Caddy alone): public apps' routes and `hooks.`, then a 404; both servers in one PATCH. Beyond the plan: the tailnet server refuses the tunnel's subnet (403), since `cloudflared` can connect to any port Caddy listens on and a route to `caddy:80` would otherwise expose tailnet-only apps. Public on the app page ("Public access": a name, confirmed; routes change at once). `cloudflared` 2026.10.7 behind the `tunnel` compose profile, from a token. The webhook's published port is gone. Request metrics are now per app (tailnet and public hostnames summed). CI checks through Caddy's public server from the tunnel network: the webhook, an app made public and private again, 404 for tailnet hostnames, 403 on the tailnet server, nothing else reachable. Details in [decisions/platform.md](decisions/platform.md) ("How public hostnames work"). |
 
@@ -717,8 +708,11 @@ data directory layout is the same. Apps still have to run
 - PR #20 fixed CI: the compose step's script went over GitHub's
   21,000-character limit for a script containing `${{ }}` expressions, so
   its one expression became the `$GITHUB_REPOSITORY` env var.
+- CI checks the extension (2026-12-12, after the merge): hello's database
+  creates it and a table with a vector column, a nearest-neighbour query
+  answers, and answers again after the backup is restored.
 
-## C: Controls for other containers 🔍
+## C: Controls for other containers ✅
 
 Asked for 2026-12-12: stop and restart game servers from the dashboard. The
 owner chose opt-in by label over controls on every container (which could
@@ -748,6 +742,28 @@ stop the dashboard's own services, leaving SSH as the only way back).
   containers the platform didn't create"). On the server: add the label to
   `mc` (README, "Starting and stopping game servers").
 
+## H: Full width, hiding containers 🔍
+
+Asked for 2026-12-13: the dashboard should use the whole screen, and
+containers that are always there (the socket proxies, Postgres, Caddy)
+should be hideable. The owner chose a per-browser list over one on the
+server, to start with.
+
+- The content area has no maximum width (it was 1200px); forms and dialogs
+  keep their 560px.
+- Each row on the Containers page has Hide (Unhide when shown). A
+  "Show hidden (N)" toggle in the table's header shows them dimmed, in the
+  server's order; it's there only while something is hidden (or while
+  it's on). "All N containers are hidden." when nothing is left.
+- Kept by name in localStorage (`ops-hidden-containers`), like the theme:
+  a recreated container stays hidden; other devices aren't affected; other
+  tabs update. Hidden containers are also left out of the Overview's
+  busiest list, but host totals and the container count include them.
+- Frontend only; no API change. Tests: hiding, showing and unhiding,
+  reloading, an unreadable stored value, names no longer on the server,
+  the Overview. If the same things end up hidden on every device, the list
+  can move to the platform's database without changing the UI.
+
 ## Open questions
 
 - **pokewordle's Worker and its backend** (for after P5): worth checking
@@ -769,12 +785,6 @@ Resolved:
 - **Domain for public apps** (2026-11-04): `sashasagebd.com`, bought on Cloudflare Registrar; set up in 5.4.
 - **Docker version on the server** (2026-11-02): 29.8.1, API 1.56; see P1's
   risks for what it means for building.
-- **Discord bot** is already Dockerized (`~/apps/discordbot`: Node/TS with a
-  `Dockerfile` and `compose.yaml`). It wasn't started; it was brought up with
-  `docker compose up -d` on 2026-10-01 and the dashboard shows it with no code
-  changes. No non-Docker checks needed.
-- **Stardew Valley server** isn't set up yet (answered 2026-10-01). If it's run
-  in Docker when set up, the dashboard picks it up with no code changes.
 
 ## Ideas / notes
 
@@ -787,12 +797,7 @@ Resolved:
   would be an `internal/demo` package implementing `monitor.Docker` and
   `monitor.HostReader` (generating cumulative CPU counters, not percentages,
   so the real CPU % code runs), switched on by `DEMO=1` in `main.go`.
-- **Minecraft is published on `0.0.0.0:25565`**, so it's reachable from the LAN
-  (and the internet, if the router forwards it) regardless of UFW. Fine if
-  intended; not a dashboard issue.
 - **Unhealthy doesn't restart anything.** Plain Docker only records health;
   `restart: unless-stopped` acts when a container exits, not when it's
   unhealthy. The badge is information, not recovery. (Autoheal-style tools
   exist if that's ever wanted, but they need write access to Docker.)
-- **Local `-race` on Windows** needs gcc; WinLibs is installed via winget and
-  on the user PATH (a fully restarted VS Code picks it up).
