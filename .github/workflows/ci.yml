@@ -734,6 +734,61 @@ jobs:
           docker compose up -d --wait --wait-timeout 60 caddy platform || on_failure
           visit selftest.apps.test /healthz | grep '"ok"' || on_failure
 
+          # Container controls: a container the platform didn't create but
+          # labelled ops.control=true (as a game server would be) can be
+          # stopped, started and restarted from the dashboard; one without
+          # the label, or a platform app's, can't. Also the proof that
+          # docker-proxy-rw allows stop and restart. This one exits on
+          # SIGTERM at once, so a stop doesn't wait out the minute.
+          docker run -d --name ctl-test --label ops.control=true --entrypoint sh postgres:18.6 \
+            -c 'trap "exit 0" TERM; while :; do sleep 1; done'
+          ctl_state() { docker inspect -f '{{.State.Status}}' ctl-test; }
+          wait_ctl() {
+            for i in $(seq 1 20); do
+              [ "$(ctl_state)" = "$1" ] && return 0
+              sleep 1
+            done
+            return 1
+          }
+          # The dashboard marks it controllable on its next poll.
+          for i in $(seq 1 10); do
+            curl -fsS http://127.0.0.1:8080/api/containers | jq -e '.containers[] | select(.name == "ctl-test") | .controllable' > /dev/null && break
+            [ "$i" = 10 ] && on_failure
+            sleep 2
+          done
+          dash POST /api/platform/containers/ctl-test/stop | jq -e '.name == "ctl-test" and .action == "stop"' || on_failure
+          wait_ctl exited || on_failure
+          dash POST /api/platform/containers/ctl-test/start | jq -e '.action == "start"' || on_failure
+          wait_ctl running || on_failure
+          STARTED=$(docker inspect -f '{{.State.StartedAt}}' ctl-test)
+          dash POST /api/platform/containers/ctl-test/restart | jq -e '.action == "restart"' || on_failure
+          for i in $(seq 1 20); do
+            [ "$(docker inspect -f '{{.State.StartedAt}}' ctl-test)" != "$STARTED" ] && [ "$(ctl_state)" = running ] && break
+            [ "$i" = 20 ] && on_failure
+            sleep 1
+          done
+          # Each action is an event about no app (the restart's is recorded
+          # once Docker has finished it).
+          for i in $(seq 1 10); do
+            dash GET /api/platform/events | jq -e 'map(select(.appId == null and (.kind == "container_stopped" or .kind == "container_started" or .kind == "container_restarted"))) | length == 3' > /dev/null && break
+            [ "$i" = 10 ] && { dash GET /api/platform/events | jq .; on_failure; }
+            sleep 1
+          done
+          # Refused: Caddy (no label), and a platform app's container. Both
+          # keep running.
+          ctl_code() {
+            curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' "http://127.0.0.1:8080/api/platform/containers/$1/stop"
+          }
+          CADDY_ID=$(docker compose ps -q caddy)
+          SELFTEST_ID=$(docker ps -q --filter label=ops.platform.app=selftest)
+          test "$(ctl_code "$CADDY_ID")" = 409 || on_failure
+          test "$(ctl_code "$SELFTEST_ID")" = 409 || on_failure
+          test "$(ctl_code no-such-container)" = 404 || on_failure
+          sleep 2
+          test "$(docker inspect -f '{{.State.Status}}' "$CADDY_ID")" = running || on_failure
+          test "$(docker inspect -f '{{.State.Status}}' "$SELFTEST_ID")" = running || on_failure
+          docker rm -f ctl-test
+
           # Branch polling: a repo without the webhook still deploys on
           # push. The other apps are stopped first (stopped apps aren't
           # polled), then the platform restarts checking every 10s, and a

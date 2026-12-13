@@ -19,6 +19,14 @@ const (
 	EventRoutesReapplied EventKind = "routes_reapplied"
 	EventFixFailed       EventKind = "fix_failed"
 	EventDatabaseCreated EventKind = "database_created"
+
+	// Not the reconciler's: the owner acting on a container labelled
+	// engine.LabelControl from the dashboard (internal/control). About no
+	// app. See the 0014_container_control_events migration.
+	EventContainerStarted      EventKind = "container_started"
+	EventContainerStopped      EventKind = "container_stopped"
+	EventContainerRestarted    EventKind = "container_restarted"
+	EventContainerActionFailed EventKind = "container_action_failed"
 )
 
 // Event is one thing the reconciler found and fixed (or failed to).

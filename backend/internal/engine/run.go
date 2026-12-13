@@ -14,7 +14,9 @@ import (
 
 // Labels on every container the platform creates. They're how the platform
 // (its reconciler above all) tells its own containers apart from everything else
-// on the host, such as the game servers, which it must never touch.
+// on the host, such as the game servers, which it must never touch (the
+// one exception: start, stop and restart of those the owner labelled
+// LabelControl, in control.go and internal/control).
 const (
 	LabelManaged    = "ops.platform.managed" // always "true"
 	LabelApp        = "ops.platform.app"     // the app's name

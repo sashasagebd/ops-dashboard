@@ -46,6 +46,13 @@ func TestEvents(t *testing.T) {
 		t.Errorf("limit 1 gave %d events", len(got))
 	}
 
+	// The container-control kinds (0014) are accepted, about no app.
+	for _, k := range []EventKind{EventContainerStarted, EventContainerStopped, EventContainerRestarted, EventContainerActionFailed} {
+		if err := s.AddEvent(ctx, NewEvent{Kind: k, Message: "mc"}); err != nil {
+			t.Errorf("AddEvent(%s): %v", k, err)
+		}
+	}
+
 	// Kinds are checked by the database.
 	if err := s.AddEvent(ctx, NewEvent{Kind: "exploded", Message: "x"}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unknown kind: error = %v, want ErrInvalid", err)
@@ -59,7 +66,7 @@ func TestEvents(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Errorf("PruneEvents = %d, %v; want 1 pruned", n, err)
 	}
-	if left, _ := s.Events(ctx, 0, 10); len(left) != 2 {
-		t.Errorf("%d events left, want 2", len(left))
+	if left, _ := s.Events(ctx, 0, 10); len(left) != 6 {
+		t.Errorf("%d events left, want 6 (2 + the 4 container-control ones)", len(left))
 	}
 }

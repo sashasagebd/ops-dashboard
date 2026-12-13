@@ -18,6 +18,7 @@ function container(overrides: Partial<Container> = {}): Container {
     cpuPercent: 0.356,
     memoryBytes: 5_418_610_688,
     memoryLimitBytes: 16_112_287_744,
+    controllable: false,
     ...overrides,
   }
 }
@@ -413,6 +414,120 @@ describe('App', () => {
       expect(screen.queryByRole('img')).not.toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('container controls', () => {
+    afterEach(() => vi.restoreAllMocks())
+
+    // controlMock answers the platform's container actions; everything else
+    // goes to mockFetch's stub.
+    let controlMock: Mock<(url: string, init?: RequestInit) => Promise<Response>>
+    function mockControl(status: number, json: unknown) {
+      const inner = globalThis.fetch
+      controlMock = vi.fn((_url: string, _init?: RequestInit) => respond(status, json))
+      vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+        url.startsWith('/api/platform/containers/') ? controlMock(url, init) : inner(url, init),
+      )
+    }
+
+    it('are only shown for containers labelled ops.control', async () => {
+      mockFetch([200, snapshot([container({ controllable: true }), container({ id: 'b', name: 'caddy' })])])
+
+      render(<App />)
+      await advance(0)
+
+      expect(screen.getByRole('button', { name: 'Stop mc' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Restart mc' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Start mc' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /caddy/ })).not.toBeInTheDocument()
+    })
+
+    it('stop after confirming, then say so until a poll shows it stopped', async () => {
+      let state = 'running'
+      mockFetch([200, () => snapshot([container({ controllable: true, state })])])
+      mockControl(202, { name: 'mc', action: 'stop' })
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+      render(<App />)
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Stop mc' }))
+      await advance(0)
+
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('at least a minute'))
+      expect(controlMock).toHaveBeenCalledWith(
+        '/api/platform/containers/mc/stop',
+        expect.objectContaining({ method: 'POST' }),
+      )
+      expect(screen.getByRole('status')).toHaveTextContent('Stopping…')
+
+      // Still running on the next poll: still stopping.
+      await advance(5000)
+      expect(screen.getByRole('status')).toHaveTextContent('Stopping…')
+
+      state = 'exited'
+      await advance(5000)
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Start mc' })).toBeInTheDocument()
+    })
+
+    it('restart is done once the container has started again', async () => {
+      let startedAt = '2026-09-29T08:00:00Z'
+      mockFetch([200, () => snapshot([container({ controllable: true, startedAt })])])
+      mockControl(202, { name: 'mc', action: 'restart' })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+      render(<App />)
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Restart mc' }))
+      await advance(0)
+      expect(screen.getByRole('status')).toHaveTextContent('Restarting…')
+
+      startedAt = '2026-10-01T12:00:10Z'
+      await advance(5000)
+      expect(screen.getByRole('button', { name: 'Restart mc' })).toBeInTheDocument()
+    })
+
+    it('start needs no confirmation', async () => {
+      mockFetch([200, snapshot([container({ controllable: true, state: 'exited' })])])
+      mockControl(202, { name: 'mc', action: 'start' })
+      const confirm = vi.spyOn(window, 'confirm')
+
+      render(<App />)
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Start mc' }))
+      await advance(0)
+
+      expect(confirm).not.toHaveBeenCalled()
+      expect(controlMock).toHaveBeenCalledWith('/api/platform/containers/mc/start', expect.anything())
+      expect(screen.getByRole('status')).toHaveTextContent('Starting…')
+    })
+
+    it('do nothing if the stop is cancelled', async () => {
+      mockFetch([200, snapshot([container({ controllable: true })])])
+      mockControl(202, {})
+      vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+      render(<App />)
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Stop mc' }))
+      await advance(0)
+
+      expect(controlMock).not.toHaveBeenCalled()
+    })
+
+    it("show the platform's reason when it refuses", async () => {
+      mockFetch([200, snapshot([container({ controllable: true })])])
+      mockControl(409, { error: 'an action on mc is already in progress' })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+      render(<App />)
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Restart mc' }))
+      await advance(0)
+
+      expect(screen.getByRole('alert')).toHaveTextContent('an action on mc is already in progress')
+      expect(screen.getByRole('button', { name: 'Restart mc' })).toBeEnabled()
     })
   })
 })

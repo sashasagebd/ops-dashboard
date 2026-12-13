@@ -122,6 +122,24 @@ type containerResponse struct {
 	CPUPercent       *float64   `json:"cpuPercent"`       // share of the whole host, 0–100; null until two samples
 	MemoryBytes      *uint64    `json:"memoryBytes"`      // null if not running or unreadable
 	MemoryLimitBytes *uint64    `json:"memoryLimitBytes"` // host memory if no limit is set
+	// Whether the dashboard offers start, stop and restart for it: labelled
+	// ops.control=true, and not a platform app's. The platform checks again
+	// before acting; this only decides which buttons to show.
+	Controllable bool `json:"controllable"`
+}
+
+// Labels the platform uses (internal/engine's LabelControl and
+// LabelManaged), repeated here rather than imported, so the dashboard
+// doesn't depend on the platform's Docker client.
+const (
+	controlLabel = "ops.control"
+	managedLabel = "ops.platform.managed"
+)
+
+// controllable says whether the platform will start, stop and restart a
+// container from the dashboard (internal/control decides for real).
+func controllable(labels map[string]string) bool {
+	return labels[controlLabel] == "true" && labels[managedLabel] != "true"
 }
 
 // timeOrNil maps Docker's "no time" (the zero time) to nil, which encodes as
@@ -168,6 +186,7 @@ func handleListContainers(snapshots SnapshotSource) http.HandlerFunc {
 				CPUPercent:       ptrIf(c.CPUPercent, c.HasCPU),
 				MemoryBytes:      ptrIf(c.MemoryUsed, c.HasStats),
 				MemoryLimitBytes: ptrIf(c.MemoryLimit, c.HasStats),
+				Controllable:     controllable(c.Labels),
 			})
 		}
 		writeJSON(w, http.StatusOK, containersResponse{

@@ -25,6 +25,7 @@ import (
 
 	"github.com/sashasagebd/ops-dashboard/backend/internal/api"
 	"github.com/sashasagebd/ops-dashboard/backend/internal/backup"
+	"github.com/sashasagebd/ops-dashboard/backend/internal/control"
 	"github.com/sashasagebd/ops-dashboard/backend/internal/deploy"
 	"github.com/sashasagebd/ops-dashboard/backend/internal/engine"
 	"github.com/sashasagebd/ops-dashboard/backend/internal/healthcheck"
@@ -247,6 +248,13 @@ func run(addr string) error {
 		backuper.Notify = runner.Wake
 		backups = backuper
 	}
+	// Starting, stopping and restarting containers the platform didn't
+	// create, from the dashboard: only those labelled ops.control=true (game
+	// servers). At least a minute to shut down, so a world can be saved.
+	containers := control.New(control.Config{
+		StopTimeout: time.Minute,
+		Slack:       30 * time.Second,
+	}, dockerClient, st)
 	reconciler := reconcile.New(reconcile.Config{
 		Interval:    10 * time.Second,
 		MinBackoff:  10 * time.Second,
@@ -288,7 +296,7 @@ func run(addr string) error {
 	// platform started up fully.
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: newHandler(api.New(st, deployer, dockerClient, backups, requests, appsDomain, publicDomain)),
+		Handler: newHandler(api.New(st, deployer, dockerClient, backups, requests, containers, appsDomain, publicDomain)),
 		// Without this, a client that sends headers very slowly can hold a
 		// connection open forever (Slowloris).
 		ReadHeaderTimeout: 5 * time.Second,

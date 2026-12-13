@@ -31,7 +31,10 @@ The platform's own scope and constraints are in the plan.
   in v1; deferred on 2026-10-01 as not needed yet. A full plan is kept in the
   roadmap (M4) for when it is.
 - Logs
-- Restart buttons (or any other action that changes container state)
+- Restart buttons (or any other action that changes container state).
+  Added after v1, through the platform, for containers labelled
+  `ops.control=true` only (roadmap C, 2026-12-12); the dashboard itself
+  stays read-only.
 - History graphs. Planned post-v1 as M6 (approved 2026-10-06): small
   sparklines of CPU, memory and disk, kept in memory for 24h, so history
   resets on redeploy. See the roadmap.

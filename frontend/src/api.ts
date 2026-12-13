@@ -15,6 +15,9 @@ export type Container = {
   cpuPercent: number | null // share of the whole host, 0–100; null until two samples
   memoryBytes: number | null // null if not running
   memoryLimitBytes: number | null // host memory if no limit is set
+  // Whether it can be started, stopped and restarted from the dashboard:
+  // labelled ops.control=true, and not a platform app's.
+  controllable: boolean
 }
 
 // HostStats matches hostResponse in the same Go file. Disk fields mean what
@@ -152,7 +155,9 @@ export type AppDatabase = {
   state: string
 }
 
-// EventKind is what the reconciler did about something it found wrong.
+// EventKind is what the reconciler did about something it found wrong, or,
+// for the container_ kinds, what was done from the dashboard to a container
+// labelled ops.control (about no app).
 export type EventKind =
   | 'restarted' // a stopped app container started again
   | 'recreated' // a missing app container created again
@@ -161,6 +166,10 @@ export type EventKind =
   | 'routes_reapplied' // Caddy's routes didn't match, re-applied
   | 'fix_failed' // one of the above, tried and failed
   | 'database_created' // an app's database created for the first time
+  | 'container_started'
+  | 'container_stopped'
+  | 'container_restarted'
+  | 'container_action_failed'
 
 // PlatformEvent matches eventResponse.
 export type PlatformEvent = {
@@ -291,6 +300,16 @@ export function stopApp(appId: number): Promise<PlatformApp> {
 // startApp runs the app's live version again, with no build.
 export function startApp(appId: number): Promise<PlatformApp> {
   return sendJSON<PlatformApp>('POST', `/api/platform/apps/${appId}/start`)
+}
+
+// ContainerAction is what can be done to a controllable container.
+export type ContainerAction = 'start' | 'stop' | 'restart'
+
+// controlContainer starts, stops or restarts a container labelled
+// ops.control. It runs in the background (a stop can take a minute); the
+// container's state changes on a later poll, and the outcome is an event.
+export async function controlContainer(name: string, action: ContainerAction): Promise<void> {
+  await sendJSON('POST', `/api/platform/containers/${encodeURIComponent(name)}/${action}`)
 }
 
 // DeletedApp matches deletedResponse: what deleting left on the server for
