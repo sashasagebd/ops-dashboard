@@ -60,9 +60,13 @@ func (f *fakeStore) CreateApp(_ context.Context, n store.NewApp) (store.App, err
 			return store.App{}, fmt.Errorf("%w: an app with that name already exists", store.ErrConflict)
 		}
 	}
-	a := store.App{ID: int64(len(f.apps) + 1), Name: n.Name, RepoURL: n.RepoURL, Hostname: n.Hostname,
+	kind := n.Kind
+	if kind == "" {
+		kind = store.KindWeb
+	}
+	a := store.App{ID: int64(len(f.apps) + 1), Name: n.Name, Kind: kind, RepoURL: n.RepoURL, Hostname: n.Hostname,
 		Port: n.Port, Branch: "main", HealthCheckPath: "/", MemoryLimitBytes: 256 << 20, CPULimitMillicores: 500,
-		SourceDir: n.SourceDir}
+		SourceDir: n.SourceDir, DataPath: n.DataPath}
 	f.apps = append(f.apps, a)
 	return a, nil
 }
@@ -208,7 +212,11 @@ func (f *fakeDeployer) DeleteApp(_ context.Context, appID int64) (store.DeletedA
 		return store.DeletedApp{}, f.err
 	}
 	f.lifecycle = append(f.lifecycle, fmt.Sprintf("delete %d", appID))
-	return store.DeletedApp{App: store.App{ID: appID, Name: "hello"}, HadDatabase: appID == 1}, nil
+	app := store.App{ID: appID, Name: "hello"}
+	if appID == 3 {
+		app = store.App{ID: appID, Name: "bot", Kind: store.KindWorker, DataPath: "/app/data"}
+	}
+	return store.DeletedApp{App: app, HadDatabase: appID == 1}, nil
 }
 
 func (f *fakeDeployer) ApplyRoutes(context.Context) error {
@@ -284,6 +292,52 @@ func TestCreateApp(t *testing.T) {
 	if got["currentDeployment"] != nil {
 		t.Errorf("currentDeployment = %v, want null", got["currentDeployment"])
 	}
+	if got["kind"] != "web" || got["dataPath"] != nil || got["dataVolume"] != nil {
+		t.Errorf("kind %v, dataPath %v, dataVolume %v; want web and no data volume", got["kind"], got["dataPath"], got["dataVolume"])
+	}
+}
+
+func TestCreateWorker(t *testing.T) {
+	_, st, dep := newTestAPI()
+	// Public names on, so a refusal is about the worker.
+	h := New(st, dep, &fakeEngine{}, nil, nil, nil, "apps.test", "example.test")
+
+	rec := do(t, h, "POST", "/api/platform/apps", `{"name":"discordbot","repoUrl":"https://github.com/o/bot","kind":"worker","dataPath":"/app/data"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+	got := decode[map[string]any](t, rec)
+	if got["kind"] != "worker" || got["dataPath"] != "/app/data" || got["dataVolume"] != "ops-data-discordbot" {
+		t.Errorf("kind %v, dataPath %v, dataVolume %v; want worker, /app/data, ops-data-discordbot",
+			got["kind"], got["dataPath"], got["dataVolume"])
+	}
+	// A worker has no address: these are null, not "" and 0.
+	for _, k := range []string{"hostname", "port", "healthCheckPath", "publicName", "publicHostname"} {
+		if v, ok := got[k]; !ok || v != nil {
+			t.Errorf("%s = %v (present %v), want null", k, v, ok)
+		}
+	}
+	if a := st.apps[len(st.apps)-1]; a.Kind != store.KindWorker || a.Hostname != "" || a.Port != 0 {
+		t.Errorf("stored %+v; want a worker with no hostname or port", a)
+	}
+
+	// Without a data volume too.
+	if rec := do(t, h, "POST", "/api/platform/apps", `{"name":"plain","repoUrl":"https://github.com/o/p","kind":"worker"}`); rec.Code != http.StatusCreated {
+		t.Errorf("worker without dataPath: status = %d, body %s", rec.Code, rec.Body)
+	}
+
+	// A worker can't be made public; the request changes nothing else.
+	rec = do(t, h, "PATCH", "/api/platform/apps/2", `{"publicName":"bot","autoDeploy":true}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("public worker: status = %d, want 400", rec.Code)
+	}
+	if st.apps[1].AutoDeploy || st.apps[1].PublicName != "" {
+		t.Errorf("a refused update changed the app: %+v", st.apps[1])
+	}
+	// Turning auto-deploy on is fine.
+	if rec := do(t, h, "PATCH", "/api/platform/apps/2", `{"autoDeploy":true}`); rec.Code != http.StatusOK {
+		t.Errorf("auto-deploy on a worker: status = %d, body %s", rec.Code, rec.Body)
+	}
 }
 
 func TestCreateAppRejects(t *testing.T) {
@@ -302,6 +356,16 @@ func TestCreateAppRejects(t *testing.T) {
 		{"source dir trailing slash", `{"name":"x","repoUrl":"https://github.com/o/r","port":80,"sourceDir":"web/"}`, "application/json", 400},
 		{"unknown field", `{"name":"x","repoUrl":"https://github.com/o/r","port":80,"privileged":true}`, "application/json", 400},
 		{"name taken", `{"name":"hello","repoUrl":"https://github.com/o/r","port":80}`, "application/json", 409},
+		{"unknown kind", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"cron"}`, "application/json", 400},
+		{"worker with port", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","port":80}`, "application/json", 400},
+		{"worker with health path", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","healthCheckPath":"/"}`, "application/json", 400},
+		{"website with data path", `{"name":"x","repoUrl":"https://github.com/o/r","port":80,"dataPath":"/data"}`, "application/json", 400},
+		{"website without port", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"web"}`, "application/json", 400},
+		{"root data path", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","dataPath":"/"}`, "application/json", 400},
+		{"relative data path", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","dataPath":"data"}`, "application/json", 400},
+		{"data path with ..", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","dataPath":"/app/../etc"}`, "application/json", 400},
+		{"data path trailing slash", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","dataPath":"/app/"}`, "application/json", 400},
+		{"data path with //", `{"name":"x","repoUrl":"https://github.com/o/r","kind":"worker","dataPath":"/app//data"}`, "application/json", 400},
 		// A cross-site form or text/plain fetch can't set JSON without a
 		// preflight, so these are refused.
 		{"form content type", `{"name":"x","repoUrl":"https://github.com/o/r","port":80}`, "application/x-www-form-urlencoded", 415},
@@ -471,14 +535,19 @@ func TestStopStartAndDelete(t *testing.T) {
 	// the fake); none for an app without a database.
 	rec = do(t, h, "DELETE", "/api/platform/apps/1", "")
 	if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK ||
-		got != `{"name":"hello","databaseVolume":"ops-db-hello"}` {
+		got != `{"name":"hello","databaseVolume":"ops-db-hello","dataVolume":null}` {
 		t.Errorf("delete: %d %s", rec.Code, got)
 	}
 	rec = do(t, h, "DELETE", "/api/platform/apps/2", "")
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"name":"hello","databaseVolume":null}` {
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"name":"hello","databaseVolume":null,"dataVolume":null}` {
 		t.Errorf("delete without a database: %s", got)
 	}
-	if !slices.Equal(dep.lifecycle, []string{"stop 1", "start 1", "delete 1", "delete 2"}) {
+	// A worker's data volume is left too.
+	rec = do(t, h, "DELETE", "/api/platform/apps/3", "")
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"name":"bot","databaseVolume":null,"dataVolume":"ops-data-bot"}` {
+		t.Errorf("delete a worker with a data volume: %s", got)
+	}
+	if !slices.Equal(dep.lifecycle, []string{"stop 1", "start 1", "delete 1", "delete 2", "delete 3"}) {
 		t.Errorf("calls = %q", dep.lifecycle)
 	}
 

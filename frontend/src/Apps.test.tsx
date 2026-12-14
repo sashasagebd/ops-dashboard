@@ -30,9 +30,12 @@ function app(overrides: Partial<PlatformApp> = {}): PlatformApp {
     name: 'hello',
     repoUrl: 'https://github.com/o/repo',
     branch: 'main',
+    kind: 'web',
     hostname: 'hello.apps.test',
     port: 8080,
     healthCheckPath: '/healthz',
+    dataPath: null,
+    dataVolume: null,
     memoryLimitBytes: 256 * 1024 * 1024,
     cpuLimitMillicores: 500,
     sourceDir: 'examples/hello',
@@ -46,6 +49,22 @@ function app(overrides: Partial<PlatformApp> = {}): PlatformApp {
     requestsLastHour: null,
     ...overrides,
   }
+}
+
+// worker is a worker app: no website, a data folder.
+function worker(overrides: Partial<PlatformApp> = {}): PlatformApp {
+  return app({
+    name: 'bot',
+    repoUrl: 'https://github.com/o/bot',
+    sourceDir: '',
+    kind: 'worker',
+    hostname: null,
+    port: null,
+    healthCheckPath: null,
+    dataPath: '/app/data',
+    dataVolume: 'ops-data-bot',
+    ...overrides,
+  })
 }
 
 function detail(overrides: Partial<AppDetail> = {}): AppDetail {
@@ -187,9 +206,69 @@ describe('Apps page', () => {
       name: 'hello',
       repoUrl: 'https://github.com/o/repo',
       sourceDir: 'examples/hello',
+      kind: 'web',
       port: 8080,
       healthCheckPath: '/',
     })
+  })
+
+  it('registers a worker, with no port or health check, and a data folder', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/platform/apps': () => [200, []],
+      'POST /api/platform/apps': () => [201, worker({ id: 5 })],
+      'GET /api/platform/apps/5': () => [200, detail(worker({ id: 5 }))],
+    })
+    window.location.hash = '#/apps'
+    render(<App />)
+    await screen.findByText('No apps yet.')
+
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'bot' } })
+    fireEvent.change(screen.getByLabelText(/^GitHub repository/), { target: { value: 'https://github.com/o/bot' } })
+    expect(screen.queryByLabelText(/^Data folder/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^Kind/), { target: { value: 'worker' } })
+    expect(screen.queryByLabelText(/^Port/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^Health check path/)).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^Data folder/), { target: { value: '/app/data' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Register' }))
+
+    expect(await screen.findByRole('heading', { name: 'bot' })).toBeInTheDocument()
+    const [[, init]] = sent(fetchMock, 'POST', '/api/platform/apps')
+    expect(JSON.parse(init?.body as string)).toEqual({
+      name: 'bot',
+      repoUrl: 'https://github.com/o/bot',
+      sourceDir: '',
+      kind: 'worker',
+      dataPath: '/app/data',
+    })
+  })
+
+  it('leaves the data folder out of a worker registered without one', async () => {
+    const fetchMock = mockFetch({
+      'GET /api/platform/apps': () => [200, []],
+      'POST /api/platform/apps': () => [201, worker({ id: 5, dataPath: null, dataVolume: null })],
+      'GET /api/platform/apps/5': () => [200, detail(worker({ id: 5, dataPath: null, dataVolume: null }))],
+    })
+    window.location.hash = '#/apps'
+    render(<App />)
+    await screen.findByText('No apps yet.')
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'bot' } })
+    fireEvent.change(screen.getByLabelText(/^GitHub repository/), { target: { value: 'https://github.com/o/bot' } })
+    fireEvent.change(screen.getByLabelText(/^Kind/), { target: { value: 'worker' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Register' }))
+    await screen.findByRole('heading', { name: 'bot' })
+    const [[, init]] = sent(fetchMock, 'POST', '/api/platform/apps')
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('dataPath')
+  })
+
+  it('lists a worker with no address or request count', async () => {
+    mockFetch({ 'GET /api/platform/apps': () => [200, [worker({ requestsLastHour: null })]] })
+    window.location.hash = '#/apps'
+    render(<App />)
+    const card = within(await screen.findByRole('article', { name: 'bot' }))
+    expect(card.getByText('Worker')).toHaveClass('badge')
+    expect(card.getByText('No website')).toBeInTheDocument()
+    expect(card.queryByText('Requests (1h)')).not.toBeInTheDocument()
+    expect(card.queryByRole('link', { name: /apps\.test/ })).not.toBeInTheDocument()
   })
 
   it("shows what the platform has fixed recently, with a crash's last lines", async () => {
@@ -725,7 +804,7 @@ describe('App page', () => {
         200,
         detail({ database: { name: 'ops-db-hello', createdAt: '2026-11-01T00:00:00Z', state: 'running' } }),
       ],
-      'DELETE /api/platform/apps/1': () => [200, { name: 'hello', databaseVolume: 'ops-db-hello' }],
+      'DELETE /api/platform/apps/1': () => [200, { name: 'hello', databaseVolume: 'ops-db-hello', dataVolume: null }],
       'GET /api/platform/apps': () => [200, []],
     })
     window.location.hash = '#/apps/1/settings'
@@ -746,6 +825,44 @@ describe('App page', () => {
     expect(sent(fetchMock, 'DELETE', '/api/platform/apps/1')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText(/docker volume rm/)).not.toBeInTheDocument()
+  })
+
+  it("shows a worker without an address, requests or public access, and with its data folder", async () => {
+    const fetchMock = mockFetch({ 'GET /api/platform/apps/1': () => [200, detail(worker())] })
+    window.location.hash = '#/apps/1'
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: 'bot' })).toBeInTheDocument()
+    expect(screen.getAllByText('Worker')[0]).toHaveClass('badge')
+    expect(screen.getByText('No website')).toBeInTheDocument()
+    expect(screen.getByText('as a worker: no website, one copy at a time')).toBeInTheDocument()
+    expect(screen.getByText('/app/data')).toBeInTheDocument()
+    expect(screen.getByText('ops-data-bot')).toBeInTheDocument()
+    // CPU and memory, but no request numbers: they're never even asked for.
+    expect(screen.getByRole('region', { name: 'Memory' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Requests (1h)' })).not.toBeInTheDocument()
+    expect(sent(fetchMock, 'GET', '/api/platform/apps/1/metrics?window=1h')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Settings' }))
+    expect(await screen.findByRole('button', { name: 'Delete bot' })).toBeInTheDocument()
+    expect(screen.queryByText('Public access')).not.toBeInTheDocument()
+    expect(screen.getByText(/Its data folder \(the ops-data-bot volume\) stays on the server too/)).toBeInTheDocument()
+  })
+
+  it("says how to remove a deleted worker's data volume", async () => {
+    mockFetch({
+      'GET /api/platform/apps/1': () => [200, detail(worker())],
+      'DELETE /api/platform/apps/1': () => [200, { name: 'bot', databaseVolume: null, dataVolume: 'ops-data-bot' }],
+      'GET /api/platform/apps': () => [200, []],
+    })
+    window.location.hash = '#/apps/1/settings'
+    render(<App />)
+    const remove = await screen.findByRole('button', { name: 'Delete bot' })
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: 'bot' } })
+    fireEvent.click(remove)
+    expect(await screen.findByText('Deleted bot. Its data is still on the server.')).toBeInTheDocument()
+    expect(screen.getByText(/docker volume rm ops-data-bot/)).toBeInTheDocument()
+    expect(screen.queryByText(/backups/)).not.toBeInTheDocument()
   })
 
   it('shows an error if the app does not exist', async () => {

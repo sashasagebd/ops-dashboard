@@ -222,13 +222,13 @@ type LiveApp struct {
 	DeploymentID int64  `db:"deployment_id"`
 }
 
-// LiveApps returns every app that has a healthy deployment and isn't
-// stopped, by name: what Caddy routes to.
+// LiveApps returns every website that has a healthy deployment and isn't
+// stopped, by name: what Caddy routes to. Workers have no routes.
 func (s *Store) LiveApps(ctx context.Context) ([]LiveApp, error) {
 	rows, _ := s.pool.Query(ctx, `
 		SELECT a.name, a.hostname, COALESCE(a.public_name, '') AS public_name, a.port, d.id AS deployment_id
 		FROM apps a JOIN deployments d ON d.app_id = a.id AND d.status = 'healthy'
-		WHERE NOT a.stopped
+		WHERE NOT a.stopped AND a.kind = 'web'
 		ORDER BY a.name`)
 	live, err := pgx.CollectRows(rows, pgx.RowToStructByName[LiveApp])
 	return live, translate(err)

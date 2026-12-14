@@ -15,8 +15,9 @@ type App struct {
 	Name               string    `db:"name"`
 	RepoURL            string    `db:"repo_url"`
 	Branch             string    `db:"branch"`
-	Hostname           string    `db:"hostname"`
-	Port               int       `db:"port"`
+	Kind               AppKind   `db:"kind"`
+	Hostname           string    `db:"hostname"` // "" for a worker
+	Port               int       `db:"port"`     // 0 for a worker
 	HealthCheckPath    string    `db:"health_check_path"`
 	MemoryLimitBytes   int64     `db:"memory_limit_bytes"`
 	CPULimitMillicores int       `db:"cpu_limit_millicores"`
@@ -25,23 +26,40 @@ type App struct {
 	NextCommitSHA      string    `db:"next_commit_sha"` // a pushed commit waiting for the deploy in progress; "" if none
 	PublicName         string    `db:"public_name"`     // served publicly at <PublicName>.<PUBLIC_DOMAIN>; "" if tailnet-only
 	Stopped            bool      `db:"stopped"`         // stopped on purpose: no container, no routes, no deploys
+	DataPath           string    `db:"data_path"`       // where a worker's data volume is mounted; "" for none
 	CreatedAt          time.Time `db:"created_at"`
 }
 
-const appColumns = `id, name, repo_url, branch, hostname, port, health_check_path,
+// AppKind is what an app is: a website, routed by Caddy and checked over
+// HTTP, or a worker, with no address, of which only one copy runs at a time.
+type AppKind string
+
+const (
+	KindWeb    AppKind = "web"
+	KindWorker AppKind = "worker"
+)
+
+// A worker's NULL hostname and port read as "" and 0, so callers keep plain
+// types; Kind says which an app is.
+const appColumns = `id, name, kind, repo_url, branch, COALESCE(hostname, '') AS hostname,
+	COALESCE(port, 0) AS port, health_check_path,
 	memory_limit_bytes, cpu_limit_millicores, source_dir, auto_deploy,
 	COALESCE(next_commit_sha, '') AS next_commit_sha,
-	COALESCE(public_name, '') AS public_name, stopped, created_at`
+	COALESCE(public_name, '') AS public_name, stopped,
+	COALESCE(data_path, '') AS data_path, created_at`
 
-// NewApp is what CreateApp needs. Name, RepoURL, Hostname and Port are
-// required; for the rest, the zero value means "use the database's default",
-// so the defaults (branch main, path /, 256 MiB, half a core) are defined
-// once, in the migration.
+// NewApp is what CreateApp needs. Name and RepoURL are required, and a
+// website (Kind "" or web) also needs Hostname and Port, which a worker must
+// not have. For the rest, the zero value means "use the database's
+// default", so the defaults (branch main, path /, 256 MiB, half a core) are
+// defined once, in the migration.
 type NewApp struct {
 	Name     string
 	RepoURL  string
+	Kind     AppKind
 	Hostname string
 	Port     int
+	DataPath string // workers only
 
 	Branch             string
 	HealthCheckPath    string
@@ -52,14 +70,20 @@ type NewApp struct {
 
 // CreateApp registers an app. A taken name or hostname is ErrConflict.
 func (s *Store) CreateApp(ctx context.Context, a NewApp) (App, error) {
-	cols := []string{"name", "repo_url", "hostname", "port"}
-	args := []any{a.Name, a.RepoURL, a.Hostname, a.Port}
+	cols := []string{"name", "repo_url"}
+	args := []any{a.Name, a.RepoURL}
 	optional := func(col string, v any, set bool) {
 		if set {
 			cols = append(cols, col)
 			args = append(args, v)
 		}
 	}
+	// Left out when unset, they're NULL, and the database refuses a website
+	// without them (or a worker with them).
+	optional("kind", a.Kind, a.Kind != "")
+	optional("hostname", a.Hostname, a.Hostname != "")
+	optional("port", a.Port, a.Port != 0)
+	optional("data_path", a.DataPath, a.DataPath != "")
 	optional("branch", a.Branch, a.Branch != "")
 	optional("health_check_path", a.HealthCheckPath, a.HealthCheckPath != "")
 	optional("memory_limit_bytes", a.MemoryLimitBytes, a.MemoryLimitBytes != 0)

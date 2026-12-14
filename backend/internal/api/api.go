@@ -140,13 +140,19 @@ type api struct {
 // doesn't change by accident when they do. Mirrored in frontend/src/api.ts.
 
 type appResponse struct {
-	ID                 int64               `json:"id"`
-	Name               string              `json:"name"`
-	RepoURL            string              `json:"repoUrl"`
-	Branch             string              `json:"branch"`
-	Hostname           string              `json:"hostname"`
-	Port               int                 `json:"port"`
-	HealthCheckPath    string              `json:"healthCheckPath"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	RepoURL string `json:"repoUrl"`
+	Branch  string `json:"branch"`
+	Kind    string `json:"kind"` // "web" or "worker"
+	// A website's address and health check; null for a worker.
+	Hostname        *string `json:"hostname"`
+	Port            *int    `json:"port"`
+	HealthCheckPath *string `json:"healthCheckPath"`
+	// Where a worker's data volume is mounted, and the volume's name; null
+	// if it has none.
+	DataPath           *string             `json:"dataPath"`
+	DataVolume         *string             `json:"dataVolume"`
 	MemoryLimitBytes   int64               `json:"memoryLimitBytes"`
 	CPULimitMillicores int                 `json:"cpuLimitMillicores"`
 	SourceDir          string              `json:"sourceDir"`     // "" is the repo's root
@@ -271,10 +277,16 @@ func (a *api) appResponse(app store.App, current *store.Deployment) appResponse 
 
 func newAppResponse(a store.App, current *store.Deployment) appResponse {
 	r := appResponse{
-		ID: a.ID, Name: a.Name, RepoURL: a.RepoURL, Branch: a.Branch, Hostname: a.Hostname,
-		Port: a.Port, HealthCheckPath: a.HealthCheckPath, MemoryLimitBytes: a.MemoryLimitBytes,
-		CPULimitMillicores: a.CPULimitMillicores, SourceDir: a.SourceDir, AutoDeploy: a.AutoDeploy, Stopped: a.Stopped,
-		CreatedAt: a.CreatedAt,
+		ID: a.ID, Name: a.Name, RepoURL: a.RepoURL, Branch: a.Branch, Kind: string(a.Kind),
+		MemoryLimitBytes: a.MemoryLimitBytes, CPULimitMillicores: a.CPULimitMillicores, SourceDir: a.SourceDir,
+		AutoDeploy: a.AutoDeploy, Stopped: a.Stopped, CreatedAt: a.CreatedAt,
+	}
+	if a.Kind != store.KindWorker {
+		r.Hostname, r.Port, r.HealthCheckPath = &a.Hostname, &a.Port, &a.HealthCheckPath
+	}
+	if a.DataPath != "" {
+		volume := deploy.DataVolumeName(a.Name)
+		r.DataPath, r.DataVolume = &a.DataPath, &volume
 	}
 	if a.NextCommitSHA != "" {
 		r.NextCommitSHA = &a.NextCommitSHA
@@ -364,9 +376,11 @@ func (a *api) listApps(w http.ResponseWriter, r *http.Request) {
 type createAppRequest struct {
 	Name               string `json:"name"`
 	RepoURL            string `json:"repoUrl"`
-	Port               int    `json:"port"`
+	Kind               string `json:"kind"`               // optional: "web" (the default) or "worker"
+	Port               int    `json:"port"`               // websites only, required
+	DataPath           string `json:"dataPath"`           // workers only, optional: where its data volume is mounted
 	Branch             string `json:"branch"`             // optional, default main
-	HealthCheckPath    string `json:"healthCheckPath"`    // optional, default /
+	HealthCheckPath    string `json:"healthCheckPath"`    // websites only, optional, default /
 	MemoryLimitBytes   int64  `json:"memoryLimitBytes"`   // optional, default 256 MiB
 	CPULimitMillicores int    `json:"cpuLimitMillicores"` // optional, default 500
 	SourceDir          string `json:"sourceDir"`          // optional, default the repo's root
@@ -381,6 +395,8 @@ var (
 	// Path segments of a source directory; "." and ".." are refused
 	// separately.
 	dirPartPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	// Segments of a worker's data path; "." and ".." are refused separately.
+	dataPartPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 const (
@@ -394,11 +410,24 @@ func (a *api) createApp(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
+	worker := req.Kind == string(store.KindWorker)
 	switch {
 	case !appNamePattern.MatchString(req.Name):
 		badRequest(w, "name: lowercase letters, digits and inner hyphens, starting with a letter, at most 32 characters")
 		return
-	case req.Port < 1 || req.Port > 65535:
+	case req.Kind != "" && req.Kind != string(store.KindWeb) && !worker:
+		badRequest(w, "kind: web (a website, the default) or worker (no website, e.g. a bot)")
+		return
+	case worker && (req.Port != 0 || req.HealthCheckPath != ""):
+		badRequest(w, "port and healthCheckPath: a worker has no website, so neither")
+		return
+	case !worker && req.DataPath != "":
+		badRequest(w, "dataPath: only a worker can have a data volume")
+		return
+	case worker && !validDataPath(req.DataPath):
+		badRequest(w, "dataPath: an absolute folder in the container, e.g. /app/data (not /, no trailing slash, no . or ..)")
+		return
+	case !worker && (req.Port < 1 || req.Port > 65535):
 		badRequest(w, "port: the port the app listens on inside its container, 1–65535")
 		return
 	case req.HealthCheckPath != "" && req.HealthCheckPath[0] != '/':
@@ -419,12 +448,18 @@ func (a *api) createApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := a.store.CreateApp(r.Context(), store.NewApp{
-		Name: req.Name, RepoURL: req.RepoURL, Hostname: req.Name + "." + a.appsDomain, Port: req.Port,
+	na := store.NewApp{
+		Name: req.Name, RepoURL: req.RepoURL,
 		Branch: req.Branch, HealthCheckPath: req.HealthCheckPath,
 		MemoryLimitBytes: req.MemoryLimitBytes, CPULimitMillicores: req.CPULimitMillicores,
 		SourceDir: req.SourceDir,
-	})
+	}
+	if worker {
+		na.Kind, na.DataPath = store.KindWorker, req.DataPath
+	} else {
+		na.Hostname, na.Port = req.Name+"."+a.appsDomain, req.Port
+	}
+	app, err := a.store.CreateApp(r.Context(), na)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -535,6 +570,19 @@ func (a *api) updateApp(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, errorResponse{errPublicOff.Error()})
 		return
 	}
+	if req.PublicName != nil && *req.PublicName != "" {
+		// Checked before anything changes, so a refused request changes
+		// nothing (autoDeploy included). The database refuses it too.
+		app, err := a.store.App(r.Context(), id)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		if app.Kind == store.KindWorker {
+			badRequest(w, "publicName: a worker has no website to make public")
+			return
+		}
+	}
 	// Each setting is its own update; both are idempotent, so a failure
 	// halfway leaves nothing that a retry doesn't fix.
 	var app store.App
@@ -595,11 +643,13 @@ func (a *api) lifecycle(w http.ResponseWriter, r *http.Request, change func(cont
 }
 
 // deletedResponse is what deleting an app left behind for the owner to
-// remove by hand, if they want: the database's volume (the platform can't
-// remove volumes), null if it had no database. Backups stay too.
+// remove by hand, if they want: the database's volume and a worker's data
+// volume (the platform can't remove volumes), each null if it had none.
+// Backups stay too.
 type deletedResponse struct {
 	Name           string  `json:"name"`
 	DatabaseVolume *string `json:"databaseVolume"`
+	DataVolume     *string `json:"dataVolume"`
 }
 
 // deleteApp deletes the app and everything the platform holds for it, apart
@@ -619,6 +669,10 @@ func (a *api) deleteApp(w http.ResponseWriter, r *http.Request) {
 	if deleted.HadDatabase {
 		v := deploy.DatabaseName(deleted.App.Name)
 		res.DatabaseVolume = &v
+	}
+	if deleted.App.DataPath != "" {
+		v := deploy.DataVolumeName(deleted.App.Name)
+		res.DataVolume = &v
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -913,6 +967,23 @@ func (a *api) current(ctx context.Context, appID int64) (*store.Deployment, erro
 
 // validSourceDir matches the database's apps_source_dir_check: "" (the repo's
 // root) or a relative path without ".", ".." or empty parts.
+// validDataPath reports whether path is "" (no data volume) or a clean
+// absolute folder other than the root, as the database checks it.
+func validDataPath(path string) bool {
+	if path == "" {
+		return true
+	}
+	if path[0] != '/' || path == "/" {
+		return false
+	}
+	for part := range strings.SplitSeq(path[1:], "/") {
+		if part == "." || part == ".." || !dataPartPattern.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func validSourceDir(dir string) bool {
 	if dir == "" {
 		return true

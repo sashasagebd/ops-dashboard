@@ -60,6 +60,12 @@ jobs:
           test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
           go vet ./...
 
+      - name: Example worker
+        working-directory: examples/worker
+        run: |
+          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+          go vet ./...
+
   frontend:
     name: Frontend (React/Vite)
     runs-on: ubuntu-latest
@@ -674,6 +680,60 @@ jobs:
           test "$(pub -o /dev/null -w '%{http_code}' hello.public.test /)" = 404 || on_failure
           visit hello.apps.test / | grep 'Howdy from the platform' || on_failure
 
+          # Workers: examples/worker, a program with no website (as a Discord
+          # bot is), registered through the dashboard with a data volume. It
+          # counts its starts in the volume and logs "run N".
+          APP=$(dash POST /api/platform/apps \
+            "{\"name\":\"worker\",\"repoUrl\":\"$REPO_URL\",\"sourceDir\":\"examples/worker\",\"kind\":\"worker\",\"dataPath\":\"/data\"}" | jq -r .id)
+          [ "$APP" != null ] || on_failure
+          dash GET "/api/platform/apps/$APP" | jq -e '.kind == "worker" and .hostname == null and .dataVolume == "ops-data-worker"' || on_failure
+          worker_count() { docker ps -q --filter label=ops.platform.app=worker --filter label=ops.platform.role=app | wc -l; }
+          worker_name() { docker ps --filter label=ops.platform.app=worker --filter label=ops.platform.role=app --format '{{.Names}}'; }
+          [ "$(deploy "$DEPLOY_SHA")" = healthy ] || on_failure
+          test "$(worker_count)" = 1 || on_failure
+          docker logs "$(worker_name)" 2>&1 | grep 'run 1' || on_failure
+          # Its only mount is its named volume, and it has no route in Caddy.
+          docker inspect -f '{{json .Mounts}}' "$(worker_name)" | jq -e 'length == 1 and .[0].Type == "volume" and .[0].Name == "ops-data-worker" and .[0].Destination == "/data"' || on_failure
+          if docker run --rm --network dashboard_caddy-admin curlimages/curl:8.11.1 -fsS \
+              http://10.203.0.2:2019/config/apps/http/servers | grep 'app-worker-'; then
+            echo "a worker has a route"; on_failure
+          fi
+          curl -sSN --max-time 30 "http://127.0.0.1:8080/api/platform/apps/$APP/deployments/$(dash GET "/api/platform/apps/$APP" | jq -r '.deployments[0].id')/logs" > /tmp/worker.log || on_failure
+          grep -F 'Checking it stays running for 15s' /tmp/worker.log || { cat /tmp/worker.log; on_failure; }
+          # A redeploy stops the old version before starting the new one:
+          # sampled throughout, never two running. The count carries on in
+          # the volume.
+          rm -f /tmp/wsample.stop
+          ( while [ ! -f /tmp/wsample.stop ]; do worker_count; sleep 0.2; done ) > /tmp/wsample.txt &
+          WSAMPLE=$!
+          [ "$(deploy "$DEPLOY_SHA")" = healthy ] || on_failure
+          touch /tmp/wsample.stop
+          wait "$WSAMPLE"
+          sort /tmp/wsample.txt | uniq -c
+          test "$(sort -n /tmp/wsample.txt | tail -1)" -le 1 || on_failure
+          test "$(worker_count)" = 1 || on_failure
+          WORKER_NAME=$(worker_name)
+          docker logs "$WORKER_NAME" 2>&1 | grep 'run 2' || on_failure
+          # A version that crashes (CRASH=1: it exits after 3s, inside the
+          # 15s check) fails, with its output in the log, and the previous
+          # container is started again. The crashed one counted run 3, so
+          # the previous one's restart is run 4.
+          dash PUT "/api/platform/apps/$APP/env/CRASH" '{"value":"1"}'
+          [ "$(deploy "$DEPLOY_SHA")" = failed ] || on_failure
+          api GET "/api/platform/apps/$APP/deployments" | jq -r '.[0].error' | grep "didn't stay up" || on_failure
+          test "$(worker_name)" = "$WORKER_NAME" || on_failure
+          for i in $(seq 1 10); do
+            docker logs "$WORKER_NAME" 2>&1 | grep 'run 4' && break
+            [ "$i" = 10 ] && { docker logs "$WORKER_NAME"; on_failure; }
+            sleep 1
+          done
+          dash DELETE "/api/platform/apps/$APP/env/CRASH"
+          # Killed: the reconciler starts it again, as any app.
+          SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          docker kill "$WORKER_NAME"
+          logged "restarted an app's container.*app=worker" || on_failure
+          test "$(worker_count)" = 1 || on_failure
+
           # A source directory that doesn't exist fails with a clear reason
           # (found mid-stream, so this also checks the reason survives
           # Docker's client).
@@ -807,7 +867,7 @@ jobs:
           # push. The other apps are stopped first (stopped apps aren't
           # polled), then the platform restarts checking every 10s, and a
           # new app is deployed from main's newest commit, once.
-          for name in selftest hello; do
+          for name in selftest hello worker; do
             id=$(dash GET /api/platform/apps | jq -r ".[] | select(.name == \"$name\") | .id")
             dash POST "/api/platform/apps/$id/stop" | jq -e '.stopped == true' || on_failure
           done

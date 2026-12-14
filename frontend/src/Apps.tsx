@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { createApp, fetchApps, fetchEvents } from './api'
+import { createApp, fetchApps, fetchEvents, type AppKind, type NewApp } from './api'
 import { AppCard, EventsList } from './appParts'
 import { clearFlash, readFlash, type Flash } from './flash'
 import { appHref } from './route'
@@ -88,25 +88,37 @@ function FlashNotice() {
   )
 }
 
+// NewAppForm registers a website (a port and a health check) or a worker
+// (no website; optionally a data folder kept across deploys). The kind can't
+// be changed later.
 function NewAppForm() {
   const [name, setName] = useState('')
   const [repoUrl, setRepoUrl] = useState('')
   const [sourceDir, setSourceDir] = useState('')
+  const [kind, setKind] = useState<AppKind>('web')
   const [port, setPort] = useState('8080')
   const [healthCheckPath, setHealthCheckPath] = useState('/')
+  const [dataPath, setDataPath] = useState('')
   const [action, run] = useAction()
+  const worker = kind === 'worker'
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {
-      const app = await createApp({ name, repoUrl, sourceDir, port: Number(port), healthCheckPath })
+      const body: NewApp = worker
+        ? { name, repoUrl, sourceDir, kind, ...(dataPath !== '' && { dataPath }) }
+        : { name, repoUrl, sourceDir, kind, port: Number(port), healthCheckPath }
+      const app = await createApp(body)
       window.location.hash = appHref(app.id)
     })
   }
 
   return (
     <form className="form" onSubmit={onSubmit}>
-      <Field label="Name" hint="Lowercase letters, digits and hyphens. Also the app's subdomain.">
+      <Field
+        label="Name"
+        hint={worker ? 'Lowercase letters, digits and hyphens.' : "Lowercase letters, digits and hyphens. Also the app's subdomain."}
+      >
         <input value={name} onChange={(e) => setName(e.target.value)} required />
       </Field>
       <Field label="GitHub repository" hint="https://github.com/owner/repo">
@@ -115,14 +127,44 @@ function NewAppForm() {
       <Field label="Source directory" hint="Folder with the Dockerfile; empty for the repo's root.">
         <input value={sourceDir} onChange={(e) => setSourceDir(e.target.value)} placeholder="e.g. examples/hello" />
       </Field>
-      <div className="form-row">
-        <Field label="Port" hint="Inside its container.">
-          <input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} required />
+      <Field
+        label="Kind"
+        hint={
+          worker
+            ? 'No website, e.g. a bot. One copy runs at a time: a deploy stops the old version, then starts the new one, which must keep running for 15 seconds.'
+            : 'Served over HTTP, and checked before it goes live. Can’t be changed later.'
+        }
+      >
+        <select value={kind} onChange={(e) => setKind(e.target.value as AppKind)}>
+          <option value="web">Website</option>
+          <option value="worker">Worker (no website)</option>
+        </select>
+      </Field>
+      {worker ? (
+        <Field
+          label="Data folder"
+          hint="Optional. A folder in the container kept across deploys (a Docker volume), e.g. /app/data. Can’t be changed later."
+        >
+          <input
+            className="mono"
+            value={dataPath}
+            onChange={(e) => setDataPath(e.target.value.trim())}
+            placeholder="e.g. /app/data"
+            pattern="(/[A-Za-z0-9._\-]+)+"
+            title="An absolute folder, e.g. /app/data, with no trailing slash"
+            spellCheck={false}
+          />
         </Field>
-        <Field label="Health check path" hint="Must answer 2xx or 3xx to go live.">
-          <input value={healthCheckPath} onChange={(e) => setHealthCheckPath(e.target.value)} required />
-        </Field>
-      </div>
+      ) : (
+        <div className="form-row">
+          <Field label="Port" hint="Inside its container.">
+            <input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} required />
+          </Field>
+          <Field label="Health check path" hint="Must answer 2xx or 3xx to go live.">
+            <input value={healthCheckPath} onChange={(e) => setHealthCheckPath(e.target.value)} required />
+          </Field>
+        </div>
+      )}
       <p className="muted">Each app gets 256 MiB of memory and half a CPU core.</p>
       <div>
         <button type="submit" className="primary" disabled={action.status === 'busy'}>

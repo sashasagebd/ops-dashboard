@@ -27,6 +27,7 @@ _Last updated: 2026-12-13_
 | DB: pgvector for app databases | ✅ Done, merged 2026-11-10 (PRs #19, #20) |
 | C: Controls for other containers | ✅ Done, merged 2026-12-12 (PR #21) |
 | H: Full width, hiding containers | 🔍 Written 2026-12-13, awaiting review and CI |
+| W: Worker apps (no website), with data volumes | 🚧 W.1 written 2026-12-13, awaiting review and CI |
 
 **Where things stand:** P0 to P5 are done and deployed.
 Pushing to `main` deploys `examples/hello` with no clicks, the build log
@@ -763,6 +764,26 @@ server, to start with.
   reloading, an unreadable stored value, names no longer on the server,
   the Overview. If the same things end up hidden on every device, the list
   can move to the platform's database without changing the UI.
+
+## W: Worker apps (no website), with data volumes 🚧
+
+Asked for 2026-12-13: repos that aren't websites, starting with the Discord
+bot, should be platform apps with deploys on push. Decided with the owner:
+a redeploy stops the old version and then starts the new one (two copies of
+a bot would both answer every command); a new worker must keep running for
+15s (or pass its image's `HEALTHCHECK`); and a worker may keep files in a
+named data volume, since the bot keeps its settings in a JSON file. Details
+in [decisions/platform.md](decisions/platform.md) ("Worker apps").
+
+| Step | What | Status |
+|---|---|---|
+| W.1 | **Backend and CI.** Migration 0015: `apps.kind` (`web` or `worker`), `hostname` and `port` nullable (a website has both, a worker neither), `data_path` (workers only), no public name for a worker. Engine: a named data volume `ops-data-<app>` as app containers' only possible mount; Docker's init for every app container; health in `Inspect`. Deploy (`worker.go`): build, stop the old version, start the new one, check it for 15s, else remove it and start the old one again; no route, probe or drain. The reconciler removes a worker's orphans even when Caddy can't be checked. API: `kind` and `dataPath` on create, `hostname`/`port`/`healthCheckPath` null for a worker, `dataVolume` in responses and on delete. `examples/worker` (counts its starts in its volume; `CRASH=1`). CI deploys it: never two copies during a redeploy, the count carries on, a crash brings the old version back, a kill is restarted. | 🔍 Written, awaiting review and CI |
+| W.2 | **Frontend.** Website/Worker choice and a data folder when registering; the list and app page without hostname, public access or request metrics for a worker; `api.ts` mirrors the API (`hostname` and `port` nullable). | 🔍 Written 2026-12-13, awaiting review and CI. A "Kind" select on the form (the port and health check fields give way to "Data folder" for a worker); a Worker badge and "No website" on cards and the app page; About shows the data folder and its volume; request stats aren't shown or fetched for a worker; no Public access card; the delete notice gives `docker volume rm` for the data volume. Memory and CPU still can't be set from the form (W.3 registers the bot through the API). |
+| W.3 | **Move the bot (owner, on the server).** Register `discordbot` as a worker with `/app/data`, 512 MiB and 1 CPU; its env vars from `~/apps/discordbot/.env`; stop its compose; copy `botdata` into `ops-data-discordbot`; deploy; check its followed teams survived; auto-deploy on. | |
+
+Not in scope: backing up data volumes, changing an app's kind or data path
+after it's registered, data volumes for websites, acting on a worker going
+unhealthy after its deploy.
 
 ## Open questions
 

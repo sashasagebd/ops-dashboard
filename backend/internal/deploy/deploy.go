@@ -1,7 +1,8 @@
 // Package deploy runs a deployment from start to finish: download the code,
 // build it, start a container, check it's healthy through Caddy, switch the
 // app's route to it, let the previous version finish its requests, and
-// remove it.
+// remove it. A worker (an app with no website) is deployed differently: its
+// old version is stopped before the new one starts (worker.go).
 //
 // Each deploy is a job in the platform's queue (internal/jobs): the
 // Deployer is its handler, and Run makes one attempt. An attempt can be cut
@@ -80,6 +81,12 @@ type Engine interface {
 	Pull(ctx context.Context, ref string) error
 	RunDatabase(ctx context.Context, spec engine.DatabaseSpec) (string, error)
 	RemoveNetwork(ctx context.Context, name string) error
+	// For workers (worker.go).
+	Stop(ctx context.Context, id string, timeoutSeconds int) error
+	Start(ctx context.Context, id string) error
+	Inspect(ctx context.Context, nameOrID string) (engine.ContainerInfo, error)
+	Exit(ctx context.Context, id string) (engine.ExitInfo, error)
+	TailLogs(ctx context.Context, id string, n int) ([]engine.LogLine, error)
 }
 
 type Router interface {
@@ -98,6 +105,9 @@ type Config struct {
 	HealthInterval time.Duration // time between health probes
 	DrainTimeout   time.Duration // how long the old version gets to finish its requests after the switch
 	DrainInterval  time.Duration // time between checks that it has
+	// StableWindow is how long a new worker must keep running to count as
+	// up, if its image has no HEALTHCHECK of its own.
+	StableWindow time.Duration
 
 	// PublicDomain, if set, is where public apps are served on the internet
 	// (through Cloudflare's tunnel): <public name>.<PublicDomain>. Empty:
@@ -328,7 +338,9 @@ func (d *Deployer) GiveUp(ctx context.Context, job store.Job, err error) {
 func permanent(err error) bool {
 	var buildErr *engine.BuildError
 	var healthErr *HealthError
-	return errors.As(err, &buildErr) || errors.As(err, &healthErr) ||
+	var workerErr *WorkerError
+	return errors.As(err, &buildErr) || errors.As(err, &healthErr) || errors.As(err, &workerErr) ||
+		errors.Is(err, engine.ErrBadMount) ||
 		errors.Is(err, source.ErrNotFound) || errors.Is(err, source.ErrTooLarge) ||
 		errors.Is(err, source.ErrDirNotFound) || errors.Is(err, errTimedOut) ||
 		errors.Is(err, ErrImageGone) ||
@@ -374,10 +386,13 @@ func (d *Deployer) deploy(ctx context.Context, log *slog.Logger, out *deployLog,
 	case store.StatusHealthy:
 		// An earlier attempt made it live, then was cut off before
 		// switching the route or removing the old version: finish those.
+		// (A worker has no route; its old version is stopped already.)
 		log.Info("deploy already healthy; finishing the route switch")
 		out.Printf("Already healthy; finishing the switch to the new version (attempt %d)", job.Attempts)
-		if err := d.ApplyRoutes(ctx); err != nil {
-			return err
+		if app.Kind != store.KindWorker {
+			if err := d.ApplyRoutes(ctx); err != nil {
+				return err
+			}
 		}
 		if err := d.retireOlder(ctx, log, out, app, dep.ID); err != nil {
 			return err
@@ -403,18 +418,18 @@ func (d *Deployer) deploy(ctx context.Context, log *slog.Logger, out *deployLog,
 		return err
 	}
 
+	if app.Kind == store.KindWorker {
+		return d.deployWorker(ctx, log, out, app, dep, tag)
+	}
+
 	// Start the new container next to the old one, which keeps serving.
 	env, networks, err := d.appEnv(ctx, app)
 	if err != nil {
 		return err
 	}
 	name := ContainerName(app.Name, dep.ID)
-	withDB := ""
-	if len(networks) > 0 {
-		withDB = ", and its database as DATABASE_URL"
-	}
 	out.Printf("Starting container %s (%d MiB memory, %g CPU, %d env vars%s)",
-		name, app.MemoryLimitBytes>>20, float64(app.CPULimitMillicores)/1000, len(env), withDB)
+		name, app.MemoryLimitBytes>>20, float64(app.CPULimitMillicores)/1000, len(env), withDatabase(networks))
 	containerID, err := d.engine.Run(ctx, d.runSpec(app, dep.ID, tag, env, networks))
 	if err != nil {
 		return err
@@ -519,8 +534,13 @@ func (d *Deployer) reuseImage(ctx context.Context, out *deployLog, dep store.Dep
 	return dep.ImageTag, nil
 }
 
-// printLive ends a deploy's log with where the app is served now.
+// printLive ends a deploy's log with where the app is served now (a worker
+// isn't served anywhere).
 func (d *Deployer) printLive(out *deployLog, app store.App) {
+	if app.Kind == store.KindWorker {
+		out.Printf("Live: the new version is running")
+		return
+	}
 	out.Printf("Live at http://%s/", app.Hostname)
 	if host := PublicHost(app.PublicName, d.cfg.PublicDomain); host != "" {
 		out.Printf("Public at https://%s/", host)
@@ -780,7 +800,13 @@ func deploymentLabels(app store.App, deploymentID int64) map[string]string {
 // runSpec is the container a deployment runs as, the same whether a deploy
 // starts it or the reconciler recreates it.
 func (d *Deployer) runSpec(app store.App, deploymentID int64, image string, env map[string]string, networks []string) engine.RunSpec {
+	var volume string
+	if app.DataPath != "" {
+		volume = DataVolumeName(app.Name)
+	}
 	return engine.RunSpec{
+		DataVolume:    volume,
+		DataPath:      app.DataPath,
 		Name:          ContainerName(app.Name, deploymentID),
 		Image:         image,
 		Env:           env,
@@ -887,8 +913,12 @@ func (d *Deployer) retireOlder(ctx context.Context, log *slog.Logger, out *deplo
 	if len(older) == 0 {
 		return nil
 	}
-	if err := d.drain(ctx, log, out, app.Port, older); err != nil {
-		return err
+	// A worker's old version has no requests to finish (and was stopped
+	// before the new one started).
+	if app.Kind != store.KindWorker {
+		if err := d.drain(ctx, log, out, app.Port, older); err != nil {
+			return err
+		}
 	}
 	// Not cancelled part-way: once drained, each takes at most its stop
 	// timeout, and stopping only some would leave the rest for a retry that
@@ -999,11 +1029,14 @@ func (d *Deployer) removeDeploymentContainers(ctx context.Context, out *deployLo
 func publicReason(err error, deployTimeout time.Duration) string {
 	var buildErr *engine.BuildError
 	var healthErr *HealthError
+	var workerErr *WorkerError
 	switch {
 	case errors.As(err, &buildErr):
 		return buildErr.Error()
 	case errors.As(err, &healthErr):
 		return healthErr.Error()
+	case errors.As(err, &workerErr):
+		return workerErr.Error()
 	case errors.Is(err, source.ErrNotFound):
 		return source.ErrNotFound.Error()
 	case errors.Is(err, source.ErrTooLarge):

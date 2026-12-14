@@ -26,9 +26,13 @@ var ErrNoSuchContainer = errors.New("no such container")
 // ContainerInfo is what deciding whether, and how, to act on a container
 // needs.
 type ContainerInfo struct {
-	ID     string
-	Name   string // without Docker's leading "/"
-	State  string // "running", "exited", "restarting", ...
+	ID    string
+	Name  string // without Docker's leading "/"
+	State string // "running", "exited", "restarting", ...
+	// Health is the image's HEALTHCHECK status ("starting", "healthy",
+	// "unhealthy"), or "" if it has none. Only current while running:
+	// Docker keeps the last value after a container stops.
+	Health string
 	Labels map[string]string
 	// StopTimeoutSeconds is the container's own stop timeout (compose's
 	// stop_grace_period, docker run --stop-timeout); 0 if it has none.
@@ -48,6 +52,9 @@ func (c *Client) Inspect(ctx context.Context, nameOrID string) (ContainerInfo, e
 	info := ContainerInfo{ID: ct.ID, Name: strings.TrimPrefix(ct.Name, "/")}
 	if ct.State != nil {
 		info.State = string(ct.State.Status)
+		if ct.State.Health != nil {
+			info.Health = string(ct.State.Health.Status)
+		}
 	}
 	if ct.Config != nil {
 		info.Labels = ct.Config.Labels

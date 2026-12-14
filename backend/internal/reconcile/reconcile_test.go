@@ -465,6 +465,22 @@ func TestNoOrphanRemovedWhileRoutesAreUnknown(t *testing.T) {
 	}
 }
 
+func TestWorkerOrphansGoEvenWhileRoutesAreUnknown(t *testing.T) {
+	// A worker's deploy was cut off after starting its new container (7),
+	// leaving it running next to nothing live: the live version (6) was
+	// stopped. A worker has no route, so Caddy being unreachable doesn't
+	// keep its orphan: two copies of a bot must never run.
+	f := newFakes()
+	f.apps[0].Kind = store.KindWorker
+	f.containers = []engine.ManagedContainer{container("hello", 6, "exited"), container("hello", 7, "running")}
+	f.routesErr = errors.New("caddy unreachable")
+	r := f.reconciler(newClock())
+	r.Pass(t.Context())
+	if !slices.Equal(f.actions, []string{"remove hello-7", "start hello-6"}) {
+		t.Errorf("actions = %q, want the orphan removed and the live version started", f.actions)
+	}
+}
+
 func TestPassCarriesOnAndReportsErrors(t *testing.T) {
 	f := newFakes()
 	f.storeErr = errors.New("database down")

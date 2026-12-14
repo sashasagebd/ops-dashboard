@@ -79,6 +79,13 @@ type fakes struct {
 	sentETags    []string        // the ETags the poller sent, in order
 	knownCommits map[string]bool // commits RequestDeployment finds known
 	requestErr   error           // RequestDeployment fails with it
+
+	// Workers (worker.go).
+	inspect  func(n int) engine.ContainerInfo // the new container at the nth check; running if nil
+	inspects int
+	stable   time.Duration    // the deployer's StableWindow, if not the default 5ms
+	exit     engine.ExitInfo  // how a stopped container ended
+	tail     []engine.LogLine // its last output
 }
 
 func newFakes() *fakes {
@@ -235,7 +242,7 @@ func (f *fakes) LiveApps(context.Context) ([]store.LiveApp, error) {
 	defer f.mu.Unlock()
 	var live []store.LiveApp
 	for id, s := range f.statuses {
-		if s == store.StatusHealthy && !f.app.Stopped && !f.deleted {
+		if s == store.StatusHealthy && !f.app.Stopped && !f.deleted && f.app.Kind != store.KindWorker {
 			live = append(live, store.LiveApp{AppName: f.app.Name, Hostname: "hello.apps.test", PublicName: f.app.PublicName,
 				Port: f.app.Port, DeploymentID: id})
 		}
@@ -421,6 +428,44 @@ func (f *fakes) RemoveImage(_ context.Context, ref string) error {
 	return nil
 }
 
+func (f *fakes) Stop(_ context.Context, id string, _ int) error {
+	f.event("stop %s", id)
+	f.setState(id, "exited")
+	return nil
+}
+
+func (f *fakes) Start(_ context.Context, id string) error {
+	f.event("start %s", id)
+	f.setState(id, "running")
+	return nil
+}
+
+func (f *fakes) setState(id, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.containers {
+		if f.containers[i].ID == id {
+			f.containers[i].State = state
+		}
+	}
+}
+
+func (f *fakes) Inspect(_ context.Context, id string) (engine.ContainerInfo, error) {
+	f.mu.Lock()
+	n := f.inspects
+	f.inspects++
+	fn := f.inspect
+	f.mu.Unlock()
+	if fn == nil {
+		return engine.ContainerInfo{ID: id, State: "running"}, nil
+	}
+	return fn(n), nil
+}
+
+func (f *fakes) Exit(context.Context, string) (engine.ExitInfo, error) { return f.exit, nil }
+
+func (f *fakes) TailLogs(context.Context, string, int) ([]engine.LogLine, error) { return f.tail, nil }
+
 // newContainer is what Run starts for deployment 7, the one under test.
 var newContainer = engine.ManagedContainer{ID: "new", Name: "app-hello-7", Labels: map[string]string{engine.LabelDeployment: "7"}}
 
@@ -501,6 +546,10 @@ func describe(routes []router.Route) string {
 }
 
 func (f *fakes) deployer() *Deployer {
+	stable := 5 * time.Millisecond
+	if f.stable != 0 {
+		stable = f.stable
+	}
 	return New(Config{
 		AppsNetwork:    "platform-apps",
 		DeployTimeout:  time.Minute,
@@ -508,6 +557,7 @@ func (f *fakes) deployer() *Deployer {
 		HealthInterval: time.Millisecond,
 		DrainTimeout:   200 * time.Millisecond,
 		DrainInterval:  time.Millisecond,
+		StableWindow:   stable,
 	}, f, f, f, f)
 }
 

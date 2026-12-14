@@ -57,20 +57,30 @@ All paths below are under `/api/platform/`.
 
 ### Apps
 
-An app includes `sourceDir` (`""` for the repo's root), `autoDeploy`,
+An app includes `kind` (`web`, a website, or `worker`, a program with no
+website such as a bot), `sourceDir` (`""` for the repo's root), `autoDeploy`,
 `nextCommitSha` (`null` unless a push is waiting), `stopped`,
 `publicName` / `publicHostname` (`null` if tailnet-only) and
 `requestsLastHour` (tailnet and public together; `null` without readings).
+A worker's `hostname`, `port` and `healthCheckPath` are `null`; its
+`dataPath` and `dataVolume` are where its data volume is mounted and the
+volume's name (`ops-data-<name>`), `null` without one (always for a website).
+
+Registering takes `name`, `repoUrl` and, optionally, `branch`, `sourceDir`,
+`memoryLimitBytes`, `cpuLimitMillicores` and `kind` (default `web`). A website
+also takes `port` (required) and `healthCheckPath`; a worker takes neither
+(400 if sent), and may take `dataPath` (an absolute folder, not `/`). The
+kind and data path can't be changed later.
 
 | Method and path | What it does |
 |---|---|
 | `GET /apps` | List apps. |
 | `POST /apps` | Register an app. |
 | `GET /apps/{id}` | One app, plus `envKeys`, `deployments`, `currentDeployment`, `events` (the reconciler's last 20 for the app), `database` (`null` if none), `backups` (the last 7) and `publicDomain` (`null` if public hostnames are off). |
-| `PATCH /apps/{id}` | `{"autoDeploy"}` and/or `{"publicName"}`. `""` makes the app tailnet-only; 409 for `hooks` or without `PUBLIC_DOMAIN`. Routes change at once. |
+| `PATCH /apps/{id}` | `{"autoDeploy"}` and/or `{"publicName"}`. `""` makes the app tailnet-only; 409 for `hooks` or without `PUBLIC_DOMAIN`; 400 for a worker. Routes change at once. |
 | `POST /apps/{id}/stop` | No body. Returns the app. 409 mid-deploy. |
 | `POST /apps/{id}/start` | No body. Returns the app. |
-| `DELETE /apps/{id}` | `{name, databaseVolume}`: the volume left behind for removal by hand, `null` without a database. 409 mid-deploy or mid-backup. |
+| `DELETE /apps/{id}` | `{name, databaseVolume, dataVolume}`: the volumes left behind for removal by hand, `null` without a database or a data volume. 409 mid-deploy or mid-backup. |
 
 ### Environment variables
 

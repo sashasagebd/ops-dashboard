@@ -181,6 +181,9 @@ func run(addr string) error {
 		HealthInterval: time.Second,
 		DrainTimeout:   15 * time.Second,
 		DrainInterval:  250 * time.Millisecond,
+		// A worker that's still running 15s after it started has got past
+		// the usual startup crashes (a bad token, a missing env var).
+		StableWindow: 15 * time.Second,
 
 		PublicDomain:    publicDomain,
 		WebhookUpstream: webhookUpstream,
@@ -217,7 +220,9 @@ func run(addr string) error {
 		}
 		group := make(map[string]string, 2*len(apps))
 		for _, a := range apps {
-			group[a.Hostname] = a.Name
+			if a.Hostname != "" { // a worker has none
+				group[a.Hostname] = a.Name
+			}
 			if host := deploy.PublicHost(a.PublicName, publicDomain); host != "" {
 				group[host] = a.Name
 			}
