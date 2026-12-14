@@ -182,7 +182,11 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		if d, ok := dbByApp[app.ID]; ok {
 			db = &d
 		}
-		if err := r.app(ctx, app, db, routesOK); err != nil {
+		// A worker has no route, so its orphans can always go: and must,
+		// since a container left by a deploy cut off part-way would run
+		// next to the live one (a bot answering every command twice).
+		removeOrphans := routesOK || app.Kind == store.KindWorker
+		if err := r.app(ctx, app, db, removeOrphans); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", app.Name, err))
 		}
 	}

@@ -13,6 +13,8 @@ func TestInspect(t *testing.T) {
 		  "Config":{"Labels":{"ops.control":"true"},"StopTimeout":120}}`))
 	f.handle("GET /containers/bare/json", respondJSON(http.StatusOK,
 		`{"Id":"def456","Name":"/bare","State":{"Status":"exited"},"Config":{}}`))
+	f.handle("GET /containers/checked/json", respondJSON(http.StatusOK,
+		`{"Id":"aaa111","Name":"/checked","State":{"Status":"running","Health":{"Status":"starting"}},"Config":{}}`))
 
 	got, err := c.Inspect(t.Context(), "mc")
 	if err != nil {
@@ -28,8 +30,12 @@ func TestInspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.StopTimeoutSeconds != 0 || got.Labels != nil || got.State != "exited" {
+	if got.StopTimeoutSeconds != 0 || got.Labels != nil || got.State != "exited" || got.Health != "" {
 		t.Errorf("Inspect(bare) = %+v", got)
+	}
+	// An image with a HEALTHCHECK reports its status.
+	if got, err := c.Inspect(t.Context(), "checked"); err != nil || got.Health != "starting" {
+		t.Errorf("Inspect(checked) = %+v, %v; want health starting", got, err)
 	}
 
 	if _, err := c.Inspect(t.Context(), "missing"); !errors.Is(err, ErrNoSuchContainer) {

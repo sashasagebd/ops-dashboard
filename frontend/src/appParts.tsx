@@ -27,13 +27,15 @@ export function AppBadges({ app }: { app: PlatformApp }) {
   return (
     <>
       <span className={`badge badge-${s.badge}`}>{s.label}</span>
+      {app.kind === 'worker' && <span className="badge badge-neutral">Worker</span>}
       {app.publicHostname !== null && <span className="badge badge-info">Public</span>}
     </>
   )
 }
 
 // AppCard is an app at a glance: status, address, live commit and traffic.
-// The name links to its page; the address opens the app itself.
+// The name links to its page; the address opens the app itself. A worker has
+// neither an address nor traffic.
 export function AppCard({ app }: { app: PlatformApp }) {
   const live = app.currentDeployment
   return (
@@ -46,17 +48,19 @@ export function AppCard({ app }: { app: PlatformApp }) {
       </div>
       <div className="app-card-links">
         {app.publicHostname !== null && <PublicLink hostname={app.publicHostname} />}
-        <AppLink hostname={app.hostname} />
+        {app.hostname !== null ? <AppLink hostname={app.hostname} /> : <span className="muted">No website</span>}
       </div>
       <dl className="app-card-facts">
         <div>
           <dt>Commit</dt>
           <dd>{live === null ? <span className="muted">not deployed</span> : <span className="mono">{shortSHA(live.commitSha)}</span>}</dd>
         </div>
-        <div>
-          <dt>Requests (1h)</dt>
-          <dd>{app.requestsLastHour === null ? <span className="muted">—</span> : app.requestsLastHour}</dd>
-        </div>
+        {app.kind === 'web' && (
+          <div>
+            <dt>Requests (1h)</dt>
+            <dd>{app.requestsLastHour === null ? <span className="muted">—</span> : app.requestsLastHour}</dd>
+          </div>
+        )}
         <div>
           <dt>Auto-deploy</dt>
           <dd>{app.autoDeploy ? 'on' : 'off'}</dd>

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,8 @@ type createBody struct {
 	HostConfig  struct {
 		NetworkMode   string
 		Privileged    bool
+		Init          *bool
+		Mounts        []struct{ Type, Source, Target string }
 		Binds         []string
 		PortBindings  map[string]any
 		RestartPolicy struct{ Name string }
@@ -80,8 +83,12 @@ func TestRunCreatesLockedDownContainer(t *testing.T) {
 	}
 
 	// What every app gets, whatever the spec says.
-	if hc.Privileged || len(hc.Binds) > 0 || len(hc.PortBindings) > 0 {
-		t.Errorf("privileged/binds/ports = %v, %v, %v; want none", hc.Privileged, hc.Binds, hc.PortBindings)
+	if hc.Privileged || len(hc.Binds) > 0 || len(hc.PortBindings) > 0 || len(hc.Mounts) > 0 {
+		t.Errorf("privileged/binds/ports/mounts = %v, %v, %v, %v; want none",
+			hc.Privileged, hc.Binds, hc.PortBindings, hc.Mounts)
+	}
+	if hc.Init == nil || !*hc.Init {
+		t.Errorf("init = %v, want true (signals reach the app)", hc.Init)
 	}
 	// The reconciler restarts apps, not Docker.
 	if hc.RestartPolicy.Name != "no" {
@@ -98,6 +105,55 @@ func TestRunCreatesLockedDownContainer(t *testing.T) {
 	}
 	if got.StopTimeout == nil || *got.StopTimeout != stopTimeoutSeconds {
 		t.Errorf("stop timeout = %v, want %d", got.StopTimeout, stopTimeoutSeconds)
+	}
+}
+
+func TestRunMountsDataVolume(t *testing.T) {
+	f, c := newFakeDaemon(t)
+	f.handle("POST /containers/create", respondJSON(http.StatusCreated, `{"Id":"c1"}`))
+	f.handle("POST /containers/c1/start", respondJSON(http.StatusNoContent, ""))
+
+	_, err := c.Run(t.Context(), RunSpec{Name: "app-bot-3", Image: "bot:abc", Network: "platform-apps",
+		DataVolume: "ops-data-bot", DataPath: "/app/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := f.request("POST /containers/create")
+	var got createBody
+	if err := json.Unmarshal(req.body, &got); err != nil {
+		t.Fatal(err)
+	}
+	m := got.HostConfig.Mounts
+	if len(m) != 1 || m[0].Type != "volume" || m[0].Source != "ops-data-bot" || m[0].Target != "/app/data" ||
+		len(got.HostConfig.Binds) != 0 {
+		t.Errorf("mounts = %+v, binds %v; want only the named volume ops-data-bot at /app/data", m, got.HostConfig.Binds)
+	}
+}
+
+func TestRunRefusesOtherMounts(t *testing.T) {
+	tests := []struct{ name, volume, path string }{
+		{"host path", "/etc", "/app/data"},
+		{"relative host path", "./data", "/app/data"},
+		{"another volume", "platform-backups", "/app/data"},
+		{"another app's database", "ops-db-hello", "/app/data"},
+		{"root target", "ops-data-bot", "/"},
+		{"relative target", "ops-data-bot", "data"},
+		{"unclean target", "ops-data-bot", "/app/../etc"},
+		{"no target", "ops-data-bot", ""},
+		{"no volume", "", "/app/data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, c := newFakeDaemon(t)
+			_, err := c.Run(t.Context(), RunSpec{Name: "app-bot-3", Image: "bot:abc", Network: "platform-apps",
+				DataVolume: tt.volume, DataPath: tt.path})
+			if !errors.Is(err, ErrBadMount) {
+				t.Errorf("Run error = %v, want ErrBadMount", err)
+			}
+			if _, ok := f.request("POST /containers/create"); ok {
+				t.Error("a container was created")
+			}
+		})
 	}
 }
 

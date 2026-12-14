@@ -18,6 +18,7 @@ import {
   startBackup,
   stopApp,
   type AppDetail,
+  type DeletedApp,
   type Deployment,
   type Series,
 } from './api'
@@ -140,9 +141,13 @@ function AppHeader({ app, now, onDeployed }: { app: AppDetail; now: number; onDe
               <PublicLink hostname={app.publicHostname} />
             </li>
           )}
-          <li>
-            <AppLink hostname={app.hostname} /> <span className="muted">(tailnet)</span>
-          </li>
+          {app.hostname !== null ? (
+            <li>
+              <AppLink hostname={app.hostname} /> <span className="muted">(tailnet)</span>
+            </li>
+          ) : (
+            <li className="muted">No website</li>
+          )}
           <li>
             {app.autoDeploy ? (
               <>
@@ -233,8 +238,25 @@ function OverviewTab({ app, now, onShowLog }: { app: AppDetail; now: number; onS
             </dd>
             <dt>Runs</dt>
             <dd>
-              port {app.port}, health check <span className="mono">{app.healthCheckPath}</span>
+              {app.kind === 'worker' ? (
+                'as a worker: no website, one copy at a time'
+              ) : (
+                <>
+                  port {app.port}, health check <span className="mono">{app.healthCheckPath}</span>
+                </>
+              )}
             </dd>
+            {app.dataPath !== null && (
+              <>
+                <dt>Data folder</dt>
+                <dd>
+                  <span className="mono">{app.dataPath}</span>{' '}
+                  <span className="muted">
+                    (volume <span className="mono">{app.dataVolume}</span>, kept across deploys)
+                  </span>
+                </dd>
+              </>
+            )}
             <dt>Limits</dt>
             <dd>
               {formatBytes(app.memoryLimitBytes)}, {app.cpuLimitMillicores / 1000} CPU
@@ -255,17 +277,12 @@ function OverviewTab({ app, now, onShowLog }: { app: AppDetail; now: number; onS
 }
 
 // Metrics is the app's last hour: CPU and memory from the dashboard's own
-// history (summed over its containers, which change name each deploy), and
-// requests from the platform (counted by Caddy).
+// history (summed over its containers, which change name each deploy), and,
+// for a website, requests from the platform (counted by Caddy). A worker
+// has no requests.
 function Metrics({ app }: { app: AppDetail }) {
   const history = usePolling(useCallback((signal: AbortSignal) => fetchHistory('1h', signal), []), METRICS_REFRESH_MS)
-  const requests = usePolling(
-    useCallback((signal: AbortSignal) => fetchAppMetrics(app.id, '1h', signal), [app.id]),
-    METRICS_REFRESH_MS,
-  )
   const usage = history.status === 'ok' ? history.data.apps[app.name] : undefined
-  const req = requests.status === 'ok' && requests.data.requests.some((v) => v !== null) ? requests.data : undefined
-  const p95 = req ? last(req.p95Ms) : null
 
   return (
     <div className="stat-grid">
@@ -296,6 +313,22 @@ function Metrics({ app }: { app: AppDetail }) {
           />
         )}
       </Stat>
+      {app.kind === 'web' && <RequestStats app={app} />}
+    </div>
+  )
+}
+
+// RequestStats is a website's requests and response times, as Caddy counts
+// them: two cells of Metrics' grid.
+function RequestStats({ app }: { app: AppDetail }) {
+  const requests = usePolling(
+    useCallback((signal: AbortSignal) => fetchAppMetrics(app.id, '1h', signal), [app.id]),
+    METRICS_REFRESH_MS,
+  )
+  const req = requests.status === 'ok' && requests.data.requests.some((v) => v !== null) ? requests.data : undefined
+  const p95 = req ? last(req.p95Ms) : null
+  return (
+    <>
       <Stat
         label="Requests (1h)"
         value={req ? String(sum(req.requests)) : null}
@@ -326,7 +359,7 @@ function Metrics({ app }: { app: AppDetail }) {
           />
         )}
       </Stat>
-    </div>
+    </>
   )
 }
 
@@ -682,9 +715,11 @@ function Backups({ app, now, onDone }: { app: AppDetail; now: number; onDone: ()
 function SettingsTab({ app, onDone }: { app: AppDetail; onDone: () => void }) {
   return (
     <div className="stack">
-      <Card title="Public access">
-        <PublicAccess app={app} onDone={onDone} />
-      </Card>
+      {app.kind === 'web' && (
+        <Card title="Public access">
+          <PublicAccess app={app} onDone={onDone} />
+        </Card>
+      )}
       <Card title="Push to deploy">
         <AutoDeploy app={app} onDone={onDone} />
       </Card>
@@ -708,7 +743,9 @@ function StopStart({ app, onDone }: { app: AppDetail; onDone: () => void }) {
   const deploying = app.deployments.some((d) => IN_PROGRESS.has(d.status))
   const onStop = () => {
     const question =
-      `Stop ${app.name}? Its container is removed and its addresses stop answering until you start it again. ` +
+      `Stop ${app.name}? Its container is removed` +
+      (app.kind === 'web' ? ' and its addresses stop answering' : '') +
+      ` until you start it again. ` +
       `Pushes don't deploy it meanwhile. Its database keeps running.`
     if (!window.confirm(question)) return
     void run(async () => {
@@ -760,7 +797,7 @@ function DeleteApp({ app }: { app: AppDetail }) {
     e.preventDefault()
     void run(async () => {
       const deleted = await deleteApp(app.id)
-      setFlash(deletedNotice(deleted.name, deleted.databaseVolume))
+      setFlash(deletedNotice(deleted))
       window.location.assign('#/apps')
     })
   }
@@ -770,7 +807,8 @@ function DeleteApp({ app }: { app: AppDetail }) {
         Removes the app, its containers and images, its routes, and its deploy history, logs, env vars and events. Its
         code on GitHub isn't touched.
         {app.database !== null &&
-          ` Its database's data (the ${app.database.name} volume) and its backups stay on the server, for you to remove by hand.`}{' '}
+          ` Its database's data (the ${app.database.name} volume) and its backups stay on the server, for you to remove by hand.`}
+        {app.dataVolume !== null && ` Its data folder (the ${app.dataVolume} volume) stays on the server too.`}{' '}
         This can't be undone.
       </p>
       <label className="field">
@@ -789,17 +827,30 @@ function DeleteApp({ app }: { app: AppDetail }) {
   )
 }
 
-function deletedNotice(name: string, volume: string | null) {
-  if (volume === null) return { title: `Deleted ${name}.`, lines: [], commands: [] }
-  return {
-    title: `Deleted ${name}. Its database's data is still on the server.`,
-    lines: [
-      `The platform can't remove Docker volumes, so the data stays in the ${volume} volume, and backups in ~/backups/${name}/. ` +
+// deletedNotice is what the Apps page says after a delete: what's left on
+// the server (a database's data and backups, a worker's data volume), and
+// the commands that remove it.
+function deletedNotice({ name, databaseVolume, dataVolume }: DeletedApp) {
+  if (databaseVolume === null && dataVolume === null) return { title: `Deleted ${name}.`, lines: [], commands: [] }
+  const lines: string[] = []
+  const commands: string[] = []
+  if (databaseVolume !== null) {
+    lines.push(
+      `The platform can't remove Docker volumes, so the database's data stays in the ${databaseVolume} volume, and backups in ~/backups/${name}/. ` +
         `To remove them for good, run these on the server. Do this before registering another app called ${name}: ` +
         `its database would otherwise find the old data, and refuse its new password.`,
-    ],
-    commands: [`docker volume rm ${volume}`, `rm -r ~/backups/${name}`],
+    )
+    commands.push(`docker volume rm ${databaseVolume}`, `rm -r ~/backups/${name}`)
   }
+  if (dataVolume !== null) {
+    lines.push(
+      `Its data folder stays in the ${dataVolume} volume. Remove it for good with the command below; until then, ` +
+        `another app called ${name} with a data folder would start with these files.`,
+    )
+    commands.push(`docker volume rm ${dataVolume}`)
+  }
+  const what = dataVolume === null ? "Its database's data is" : 'Its data is'
+  return { title: `Deleted ${name}. ${what} still on the server.`, lines, commands }
 }
 
 // AutoDeploy is the push-to-deploy switch, and the pushed commit waiting for

@@ -71,9 +71,10 @@ func (d *Deployer) StartApp(ctx context.Context, appID int64) (store.App, error)
 
 // DeleteApp deletes an app: its record and history (the store), then its
 // routes, every container of it (its database's too), its images and its
-// database's network. Its database's volume, with the data, is left: the
-// platform can't remove volumes (it has no permission to), so a slip can't
-// destroy data; the owner removes it by hand. Backups stay too.
+// database's network. Its database's volume and a worker's data volume, with
+// the data, are left: the platform can't remove volumes (it has no permission
+// to), so a slip can't destroy data; the owner removes them by hand. Backups
+// stay too.
 // store.ErrDeployInProgress or store.ErrBackupInProgress while either runs.
 func (d *Deployer) DeleteApp(ctx context.Context, appID int64) (store.DeletedApp, error) {
 	deleted, err := d.store.DeleteApp(ctx, appID)
@@ -108,7 +109,11 @@ func (d *Deployer) DeleteApp(ctx context.Context, appID int64) (store.DeletedApp
 			log.Warn("deleting: removing the database's network", "err", err)
 		}
 	}
-	log.Info("app deleted", "database_volume_kept", deleted.HadDatabase)
+	attrs := []any{"database_volume_kept", deleted.HadDatabase}
+	if app.DataPath != "" {
+		attrs = append(attrs, "data_volume_kept", DataVolumeName(app.Name))
+	}
+	log.Info("app deleted", attrs...)
 	return deleted, nil
 }
 

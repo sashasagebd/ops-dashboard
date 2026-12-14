@@ -128,6 +128,72 @@ func TestAppErrors(t *testing.T) {
 	}
 }
 
+func TestWorkerApps(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+
+	// Workers have no hostname, so any number of them can exist.
+	bot, err := s.CreateApp(ctx, NewApp{Name: "bot", RepoURL: "r", Kind: KindWorker, DataPath: "/app/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bot.Kind != KindWorker || bot.Hostname != "" || bot.Port != 0 || bot.DataPath != "/app/data" {
+		t.Errorf("worker = %+v; want kind worker, no hostname or port, data path /app/data", bot)
+	}
+	if _, err := s.CreateApp(ctx, NewApp{Name: "bot2", RepoURL: "r", Kind: KindWorker}); err != nil {
+		t.Errorf("a second worker, with no data path: %v", err)
+	}
+	if web := createTestApp(t, s, "hello"); web.Kind != KindWeb || web.DataPath != "" {
+		t.Errorf("default kind = %q, data path %q; want web and none", web.Kind, web.DataPath)
+	}
+
+	tests := []struct {
+		name string
+		app  NewApp
+	}{
+		{"website without hostname", NewApp{Name: "a", RepoURL: "r", Port: 80}},
+		{"website without port", NewApp{Name: "a", RepoURL: "r", Hostname: "a.example.test"}},
+		{"worker with hostname", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, Hostname: "a.example.test"}},
+		{"worker with port", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, Port: 80}},
+		{"unknown kind", NewApp{Name: "a", RepoURL: "r", Kind: "cron"}},
+		{"website with data path", NewApp{Name: "a", RepoURL: "r", Hostname: "a.example.test", Port: 80, DataPath: "/data"}},
+		{"root data path", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "/"}},
+		{"relative data path", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "data"}},
+		{"data path with ..", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "/app/../etc"}},
+		{"data path with .", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "/app/./data"}},
+		{"data path with trailing slash", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "/app/"}},
+		{"data path with double slash", NewApp{Name: "a", RepoURL: "r", Kind: KindWorker, DataPath: "/app//data"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := s.CreateApp(ctx, tt.app); !errors.Is(err, ErrInvalid) {
+				t.Errorf("CreateApp error = %v, want ErrInvalid", err)
+			}
+		})
+	}
+
+	// A worker can't be made public.
+	if _, err := s.SetPublicName(ctx, bot.ID, "bot"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("public name on a worker: error = %v, want ErrInvalid", err)
+	}
+
+	// A live worker isn't in what Caddy routes.
+	dep, err := s.CreateDeployment(ctx, bot.ID, sha1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, s.MarkBuilding(ctx, dep.ID))
+	mustDo(t, s.MarkStarting(ctx, dep.ID, "img"))
+	mustDo(t, s.MarkHealthy(ctx, dep.ID))
+	live, err := s.LiveApps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 0 {
+		t.Errorf("LiveApps = %+v, want none (workers have no routes)", live)
+	}
+}
+
 func TestEnvVars(t *testing.T) {
 	s := testStore(t)
 	app := createTestApp(t, s, "hello")

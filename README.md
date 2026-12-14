@@ -21,6 +21,7 @@ deploy anything yet.
 | `Dockerfile` | Builds the frontend and both Go binaries into one small image. |
 | `compose.yaml` | The dashboard and its read-only Docker socket proxy; the platform, its Postgres, its write proxy, and Caddy. |
 | `examples/hello/` | A minimal app to deploy on the platform (its own Go module). |
+| `examples/worker/` | A minimal worker (no website) to deploy on the platform (its own Go module). |
 | `caddy/caddy.json` | Caddy's bootstrap config: its admin address and an empty app server, whose routes the platform manages. |
 
 ## How it reaches Docker
@@ -241,6 +242,28 @@ with the app's current env vars, through the same health check and switch.
 Rolling back turns auto-deploy off, so that a push doesn't replace it; turn
 it back on once the fix is pushed. The platform keeps the images of each
 app's last 6 live versions, so a rollback can go back 5 versions.
+
+### Workers (apps with no website)
+
+An app registered as a **worker** is a program with no website, such as a
+Discord bot: it has no hostname, port, health check or public name, and
+otherwise gets what any app does (push-to-deploy, env vars, a database,
+logs, rollbacks, restarts). Only one copy runs at a time: a deploy builds
+the new version while the old one runs, then stops the old one and starts
+the new one, which must keep running for 15 seconds (or pass its image's
+own `HEALTHCHECK`). If it doesn't, it's removed and the old version is
+started again. Each deploy is a few seconds offline.
+
+A worker can keep files that outlive its containers: give it a **data
+folder** when registering it (e.g. `/app/data`), and that folder is the
+Docker volume `ops-data-<app>`. The volume isn't backed up, and it's kept
+when the app is deleted (`docker volume rm ops-data-<app>` removes it).
+To move a bot that already has a compose volume, copy its data across
+before the first deploy, with the old bot stopped:
+```sh
+docker volume create ops-data-<app>
+docker run --rm -v <old volume>:/from:ro -v ops-data-<app>:/to busybox:1.37.0 cp -a /from/. /to/
+```
 
 ### Databases
 

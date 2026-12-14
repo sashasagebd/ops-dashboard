@@ -2,12 +2,16 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
@@ -36,6 +40,31 @@ type RunSpec struct {
 	ExtraNetworks []string
 	MemoryBytes   int64
 	NanoCPUs      int64 // 1e9 = one core
+	// DataVolume, if set, is a named volume mounted at DataPath: a worker's
+	// files that outlive its containers. Docker creates the volume the first
+	// time it's used, filled with what the image has at DataPath.
+	DataVolume string
+	DataPath   string
+}
+
+// ErrBadMount: a RunSpec's data volume isn't a plain named volume at a
+// clean absolute path other than the root.
+var ErrBadMount = errors.New("invalid data volume")
+
+// dataMount is the one mount an app container may have. It must be a named
+// volume, never a host path, so an app can only ever see its own volume.
+func dataMount(spec RunSpec) ([]mount.Mount, error) {
+	if spec.DataVolume == "" && spec.DataPath == "" {
+		return nil, nil
+	}
+	name, target := spec.DataVolume, spec.DataPath
+	// A "/" or "." in Source would be a host path to Docker, and the
+	// target must not hide the container's root or be relative.
+	if name == "" || strings.ContainsAny(name, "/\\.") || !strings.HasPrefix(name, "ops-data-") ||
+		target == "" || target[0] != '/' || target == "/" || path.Clean(target) != target {
+		return nil, fmt.Errorf("%w: %q at %q", ErrBadMount, name, target)
+	}
+	return []mount.Mount{{Type: mount.TypeVolume, Source: name, Target: target}}, nil
 }
 
 // Limits every app container gets regardless of its spec.
@@ -53,9 +82,13 @@ const (
 //
 // Apart from the spec, the config is fixed here, so no caller can ask for
 // anything the platform shouldn't run (privileged mode, host mounts,
-// published ports). This is the main protection that the socket proxy
-// can't give.
+// published ports). The one mount allowed is a named data volume (see
+// dataMount). This is the main protection that the socket proxy can't give.
 func (c *Client) Run(ctx context.Context, spec RunSpec) (string, error) {
+	mounts, err := dataMount(spec)
+	if err != nil {
+		return "", err
+	}
 	labels := maps.Clone(spec.Labels)
 	if labels == nil {
 		labels = map[string]string{}
@@ -65,6 +98,10 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (string, error) {
 
 	pids := int64(pidsLimit)
 	stopTimeout := stopTimeoutSeconds
+	// Docker's tiny init runs as PID 1 and passes signals on. Without it, a
+	// program that is PID 1 itself (Node, by default) ignores SIGTERM and is
+	// killed only when the stop timeout runs out.
+	useInit := true
 	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: spec.Name,
 		Config: &container.Config{
@@ -75,6 +112,8 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (string, error) {
 		},
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(spec.Network),
+			Init:        &useInit,
+			Mounts:      mounts,
 			// Docker never restarts an app by itself: the platform's
 			// reconciler does (internal/reconcile), so each crash is seen,
 			// recorded with its last output, and backed off if it repeats.

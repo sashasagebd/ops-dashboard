@@ -97,15 +97,24 @@ export type Deployment = {
   finishedAt: string | null
 }
 
+export type AppKind = 'web' | 'worker'
+
 // PlatformApp matches appResponse.
 export type PlatformApp = {
   id: number
   name: string
   repoUrl: string
   branch: string
-  hostname: string // where it's served, <name>.<APPS_DOMAIN>
-  port: number // inside its container
-  healthCheckPath: string
+  // web: a website, served and health-checked over HTTP. worker: a program
+  // with no website (a bot); one copy runs at a time.
+  kind: AppKind
+  hostname: string | null // where it's served, <name>.<APPS_DOMAIN>; null for a worker
+  port: number | null // inside its container; null for a worker
+  healthCheckPath: string | null // null for a worker
+  // A worker's data folder and the Docker volume mounted there
+  // (ops-data-<name>); null if it has none (always, for a website).
+  dataPath: string | null
+  dataVolume: string | null
   memoryLimitBytes: number
   cpuLimitMillicores: number // 1000 = one core
   sourceDir: string // folder in the repo with the Dockerfile; '' is the root
@@ -186,9 +195,11 @@ export type PlatformEvent = {
 export type NewApp = {
   name: string
   repoUrl: string
-  port: number
+  kind?: AppKind // default web
+  port?: number // websites only, required for one
+  healthCheckPath?: string // websites only
+  dataPath?: string // workers only
   branch?: string
-  healthCheckPath?: string
   sourceDir?: string
   memoryLimitBytes?: number
   cpuLimitMillicores?: number
@@ -317,6 +328,7 @@ export async function controlContainer(name: string, action: ContainerAction): P
 export type DeletedApp = {
   name: string
   databaseVolume: string | null // its database's data, a Docker volume; null if it had no database
+  dataVolume: string | null // a worker's data volume; null if it had none
 }
 
 export function deleteApp(appId: number): Promise<DeletedApp> {

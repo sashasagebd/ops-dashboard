@@ -1581,3 +1581,68 @@ owner saying how long it needs, so a longer one is respected; a shorter one
 isn't, since a stop that ends early costs nothing.
 **Alternatives:** Docker's default (too short for game servers); a timeout
 in the request (the dashboard would have to know each server's needs).
+
+## Worker apps (2026-12-13)
+
+### An app can be a worker: no website, one copy at a time
+
+**What:** an app has a `kind`, chosen when it's registered and never
+changed: `web` (everything until now) or `worker`, a program with no
+website, such as the Discord bot. A worker has no hostname, port, health
+path, public name or route; the database enforces that (`0015`). Everything
+else is shared: builds, the job queue, push-to-deploy and polling, env vars,
+a database, logs, rollbacks, stop/start/delete, and the reconciler.
+**Why:** the owner wants the bot (and projects like it) to get what websites
+get: deploys on push, the dashboard's logs and history, restarts after a
+crash. Until now every app had to answer HTTP.
+**Alternatives:** a website with a dummy health endpoint (needs the bot's
+code changed, and its deploys would still overlap two copies); a separate
+kind of object beside apps (duplicates the deploy, rollback and lifecycle
+paths that already fit).
+
+### Workers deploy by stopping the old version, then starting the new one
+
+**What:** a worker's image is built while the old version runs. Then the old
+container is stopped (kept, not removed), the new one started, and it must
+still be running 15 seconds later (or, if its image has a `HEALTHCHECK`,
+report healthy within the minute). If it stops or turns unhealthy, it's
+removed, its last 20 lines of output go in the deploy log, and the old
+container is started again; that deployment stays live in the database, so
+the reconciler restarts it if this fails. Only then is the old one removed.
+A worker has no route, so its orphans are removed even while Caddy can't be
+checked: a container left by a deploy cut off part-way would otherwise run
+next to the live one. App containers now run with Docker's init as PID 1,
+so SIGTERM reaches programs that ignore it as PID 1 (Node does).
+**Why:** two copies of a bot would both answer every command, and there's
+no load balancer to drain, so a website's side-by-side switch doesn't fit.
+The cost is a few seconds offline per deploy; building first keeps that
+short, and keeps a failed build from costing any. Keeping the old container
+stopped rather than removed means a failure brings it back as it was in a
+second, with no recreate. 15 seconds catches the usual startup crashes (a
+bad token, a missing env var, a syntax error) without slowing deploys much.
+**Alternatives:** overlap briefly (no gap, but duplicate answers while both
+run); remove the old container first (a failed deploy would have to recreate
+it); a fixed wait with no fallback (a broken push would take the bot down
+until the next fix).
+
+### Workers can keep files in a data volume
+
+**What:** a worker may have a data path (e.g. `/app/data`), set when it's
+registered. Its containers mount the named volume `ops-data-<app>` there.
+Docker creates the volume on first use and fills it from the image's
+folder, ownership included. The engine refuses any other mount: never a host
+path, never another volume, never `/`. Workers only. Deleting the app keeps
+the volume (the platform can't remove volumes, as with databases); the
+delete response names it. Volumes aren't backed up.
+**Why:** the bot keeps its settings in a JSON file. With a volume it moves
+across with no code change. This relaxes "app containers get no mounts",
+but only as far as databases already go (a named volume, never a host
+path), and only for workers: a website's deploy runs two versions at once,
+and both would write to one folder. Worker deploys never do (see above).
+**No new Docker permissions:** a volume in a container's create request is
+in the `CONTAINERS` group; `VOLUMES` stays off on `docker-proxy-rw`.
+**Alternatives:** Postgres through `DATABASE_URL` (no platform change, and
+backed up, but the bot needs rewriting and a 46 MiB database for a few KB
+of JSON); a host folder (gives the platform a way to mount any host path,
+exactly what the engine exists to refuse); volumes for websites too (two
+writers during every deploy).
