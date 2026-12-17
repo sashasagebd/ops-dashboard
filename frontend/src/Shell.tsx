@@ -113,13 +113,34 @@ function Brand() {
   return (
     <a className="brand" href="#/">
       <span className="brand-mark" aria-hidden="true">
-        ops
+        <HouseMark />
       </span>
       <span>
         <span className="brand-name">Ops Console</span>
         <span className="brand-sub">homelab</span>
       </span>
     </a>
+  )
+}
+
+// A house with a pulse line through it: the homelab, monitored. The same
+// paths draw the tab icon in public/favicon.svg; keep the two in step.
+function HouseMark() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 11 12 3l9 8" />
+      <path d="M5 9.5V21h14V9.5" />
+      <path d="M7.5 15.5h2L11 12.5l2 5.5 1.5-2.5h2" />
+    </svg>
   )
 }
 

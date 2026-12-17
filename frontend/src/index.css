@@ -189,9 +189,6 @@ ul {
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-text);
-  font-weight: 700;
-  font-size: 12px;
-  letter-spacing: 0.02em;
 }
 
 .brand-name {
